@@ -8,14 +8,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { Day, Forecast, Hour, Place } from '../src/types';
+import type { Day, Forecast, Hour, ModelForecast, Place } from '../src/types';
 
 // Compile the real dashboard. Server rendering runs no effects, so App's loaders never fetch:
 // its resource hook returns the forecast a test puts in `loaded`. The optional map and report
 // panels load Leaflet and are not under test, so they are replaced by empty components.
 const require = createRequire(import.meta.url);
 const source = (path: string) => fileURLToPath(new URL(`../src/${path}`, import.meta.url));
-const loaded: { forecast: Forecast | null } = { forecast: null };
+const loaded: { forecast: Forecast | null; models: ModelForecast[] | null } = {
+  forecast: null,
+  models: null,
+};
 Object.assign(globalThis, { __dashboardTestLoaded: loaded });
 const temporary = await mkdtemp(join(tmpdir(), 'stormsignal-dashboard-'));
 let App: () => ReactNode;
@@ -55,10 +58,12 @@ try {
           builder.onLoad({ filter: /^loaded-resource$/, namespace: 'dashboard-test' }, () => ({
             contents: `
               import { currentResource as current, loadResource } from './resource';
-              import { fetchCompactForecast, fetchForecast } from './data';
+              import { fetchCompactForecast, fetchForecast, fetchModels } from './data';
               export { loadResource };
               export function currentResource(state, key, loader, enabled) {
-                const forecast = globalThis.__dashboardTestLoaded.forecast;
+                const { forecast, models } = globalThis.__dashboardTestLoaded;
+                if (enabled && models && loader === fetchModels)
+                  return { data: models, loading: false, error: null };
                 return enabled && forecast && (loader === fetchForecast || loader === fetchCompactForecast)
                   ? { data: forecast, loading: false, error: null }
                   : current(state, key, loader, enabled);
@@ -117,6 +122,7 @@ beforeEach(() => {
   session.items.clear();
   located.length = 0;
   loaded.forecast = null;
+  loaded.models = null;
 });
 
 const HOUR = 3_600_000;
@@ -248,6 +254,35 @@ test('the signals panel lists every forecast signal the summary counts', (t) => 
       'Thunderstorm signal',
     ],
   );
+});
+
+test('the 24-hour model spread includes charted model-only hours and excludes the next day', (t) => {
+  const now = Date.UTC(2026, 10, 16);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  local.setItem('stormsignal:connection-mode', 'full');
+  const baseline = forecast(now);
+  const noon = now + 12 * HOUR;
+  loaded.forecast = {
+    ...baseline,
+    timezone: 'UTC',
+    hours: baseline.hours.filter((h) => h.time !== noon),
+  };
+  const comparisonHours = baseline.hours.map((h) => {
+    if (h.time === noon) return { ...h, temperature: 37 };
+    if (h.time === now + DAY) return { ...h, temperature: 47 };
+    return h;
+  });
+  loaded.models = [
+    { id: 'gfs', name: 'GFS', fetchedAt: now, hours: baseline.hours },
+    { id: 'ifs', name: 'IFS', fetchedAt: now, hours: comparisonHours },
+  ];
+
+  const html = render();
+  const table = between(html, '<tbody>', '</tbody>');
+  assert.match(table, /16 Nov, 12:00 UTC<\/th><td>Unavailable<\/td><td>27\.0<\/td><td>37\.0<\/td>/);
+  assert.doesNotMatch(table, /17 Nov, 00:00 UTC/);
+  const summary = plain(between(html, 'class="model-note"', '</p>'));
+  assert.match(summary, /Up to 10\.0°C difference between models over the next 24 hours/);
 });
 
 test('the 7-day outlook names the provider day after a clock change', (t) => {

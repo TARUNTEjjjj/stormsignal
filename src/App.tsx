@@ -47,7 +47,7 @@ import './components/GlobeView.css';
 import OfflineBriefing from './components/OfflineBriefing';
 import AtmosphereScene from './components/AtmosphereScene';
 import ForecastExplorer from './components/ForecastExplorer';
-import { forecastWindow } from './forecast-chart';
+import { comparisonTimeline, forecastWindow } from './forecast-chart';
 import OptionalPanel from './components/OptionalPanel';
 import {
   CONNECTION_KEY,
@@ -564,7 +564,9 @@ export default function App() {
   // otherwise on this device's clock.
   const activeAlerts = alertsRecent ? unexpiredAlerts(alerts.data, now) : [];
   const clockWarning = clockNotice(alerts.data?.clockOffset);
-  const spread = modelSpread(models.data || [], hours.slice(0, 24));
+  const spread = models.data
+    ? modelSpread(models.data, comparisonTimeline(hours, models.data, 24))
+    : null;
   const selectedSaved = saved.some(
     (p) =>
       Math.abs(p.latitude - place.latitude) < 0.01 &&

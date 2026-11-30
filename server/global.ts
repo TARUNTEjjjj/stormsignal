@@ -269,6 +269,9 @@ export function capPolygonGeoJson(polygon: number[][]): number[][][][] | null {
 export function capAreaGeometry(
   areas: CapArea[],
 ): { type: 'MultiPolygon'; coordinates: number[][][][] } | null {
+  // Every matched area must be representable by its original polygon rings.
+  // Circles and areas located only by name or geocode have no such outline.
+  if (areas.some((area) => area.circles.length > 0 || area.polygons.length === 0)) return null;
   const parts = areas.flatMap((area) => area.polygons.map(capPolygonGeoJson));
   // A ring without a faithful outline withholds the whole outline rather than draw part of it.
   if (parts.some((part) => part === null)) return null;

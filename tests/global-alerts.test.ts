@@ -239,6 +239,23 @@ test('a warning polygon crossing 180° is outlined on both sides, never around t
   });
 });
 
+test('matched warnings stay visible when some of their area cannot be outlined exactly', async () => {
+  const circle = '<circle>-29.7,151.7 10</circle>';
+  const distantPolygon = '<polygon>-26,152 -26,153 -25,153 -25,152 -26,152</polygon>';
+  const localPolygon = '<polygon>-30,151 -30,152 -29,152 -29,151 -30,151</polygon>';
+  const cases = [
+    { headline: 'Circle contains the place', area: area(distantPolygon + circle) },
+    { headline: 'Two matched areas', area: area(localPolygon) + area(circle) },
+    { headline: 'Area matched by geocode', area: area(localPolygon) + area() },
+  ];
+  for (const item of cases) {
+    const bulletin = cap(1, { infos: info(item) });
+    const result = await harness([feature(1)], new Map([[path(1), bulletin]])).fetch(place);
+    assert.equal(result.alerts.length, 1, item.headline);
+    assert.equal(result.alerts[0].geometry, null, item.headline);
+  }
+});
+
 test('original CAP publisher timestamps override known incorrect WFS timestamps', async () => {
   const h = harness();
   const result = await h.fetch(place);

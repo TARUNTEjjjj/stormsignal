@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { CAP_MESSAGE_KEY, capReferenceKey } from '../server/cap';
 import { createGlobalAlertAdapter } from '../server/global';
 import { createLocalAlertAdapter } from '../server/local-alerts';
 import { createNationalAlertAdapter } from '../server/national';
@@ -40,6 +41,13 @@ const warning = (id: string, extra: Partial<WeatherAlert> = {}): WeatherAlert =>
   geometry: null,
   ...extra,
 });
+const messageKey = (identifier: string, sent = now - 60_000, sender = 'issuer') =>
+  capReferenceKey({ sender, identifier, sent });
+const capWarning = (identifier: string, sent = now - 60_000, position = 0, sender = 'issuer') => ({
+  ...warning(`${sender}/${identifier}/${position}`, { sent }),
+  [CAP_MESSAGE_KEY]: messageKey(identifier, sent, sender),
+});
+
 type Result = AlertResult & {
   excludedCapKeys?: string[];
   revokedCapKeys?: string[];
@@ -74,11 +82,11 @@ function adapter(
 }
 
 test('direct CAP text wins over indexed copies while independent WMO warnings remain', async () => {
-  const direct = warning('issuer/original/0', { title: 'Original authority text' });
+  const direct = { ...capWarning('original'), title: 'Original authority text' };
   const value = await adapter(
-    result([direct], { excludedCapKeys: ['issuer/original/'] }),
+    result([direct], { excludedCapKeys: [messageKey('original')] }),
     result(
-      [warning('issuer/original/0', { title: 'Older indexed text' }), warning('issuer/extra/0')],
+      [{ ...capWarning('original'), title: 'Older indexed text' }, warning('issuer/extra/0')],
       { fetchedAt: now - 20_000 },
     ),
   )(jakarta);
@@ -96,8 +104,10 @@ test('direct CAP text wins over indexed copies while independent WMO warnings re
 
 test('a direct cancellation, expired record or nonmatching area cannot be revived by WMO', async () => {
   const value = await adapter(
-    result([], { excludedCapKeys: ['issuer/cancelled/', 'issuer/expired/', 'issuer/outside/'] }),
-    result(['cancelled', 'expired', 'outside', 'retained'].map((id) => warning(`issuer/${id}/0`))),
+    result([], {
+      excludedCapKeys: ['cancelled', 'expired', 'outside'].map((id) => messageKey(id)),
+    }),
+    result(['cancelled', 'expired', 'outside', 'retained'].map((id) => capWarning(id))),
   )(jakarta);
   assert.deepEqual(
     value.alerts.map((a) => a.id),
@@ -483,10 +493,50 @@ test('regenerated identifiers do not duplicate identical official text or hide d
   assert.equal(value.alerts[0].url, direct.url);
 });
 
+test('distinct severity survives content deduplication and is ranked across feeds', async () => {
+  const direct = warning('issuer/direct/0');
+  const indexed = { ...direct, id: 'issuer/indexed/0', severity: 'Extreme' };
+  const value = await adapter(result([direct]), result([indexed]))(jakarta);
+  assert.deepEqual(
+    value.alerts.map((a) => [a.id, a.severity]),
+    [
+      [indexed.id, 'Extreme'],
+      [direct.id, 'Moderate'],
+    ],
+  );
+});
+
+test('cross-feed revocation and exclusion match all blocks of exactly one CAP message', async () => {
+  const issued = now - 120_000;
+  const target = messageKey('2026', issued);
+  const alerts = [
+    capWarning('2026', issued, 0),
+    capWarning('2026', issued, 1),
+    capWarning('2026/46', issued),
+    capWarning('2026', issued + 60_000),
+    capWarning('2026', issued, 0, 'another-issuer'),
+  ];
+  const expected = [
+    ['issuer/2026/0', issued + 60_000],
+    ['issuer/2026/46/0', issued],
+    ['another-issuer/2026/0', issued],
+  ];
+  for (const [direct, indexed] of [
+    [result(alerts), result([], { revokedCapKeys: [target] })],
+    [result([], { excludedCapKeys: [target] }), result(alerts)],
+  ]) {
+    const value = await adapter(direct, indexed)(jakarta);
+    assert.deepEqual(
+      value.alerts.map((a) => [a.id, a.sent]),
+      expected,
+    );
+  }
+});
+
 test('a WMO cancellation suppresses a still-active copy found in the direct feed', async () => {
   const value = await adapter(
-    result([warning('issuer/revoked/0'), warning('issuer/current/0')]),
-    result([], { revokedCapKeys: ['issuer/revoked/'] }),
+    result([capWarning('revoked'), capWarning('current')]),
+    result([], { revokedCapKeys: [messageKey('revoked')] }),
   )(jakarta);
   assert.deepEqual(
     value.alerts.map((a) => a.id),

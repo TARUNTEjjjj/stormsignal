@@ -1,16 +1,18 @@
 import type { AlertResult, AlertSourceCheck, Place, WeatherAlert } from '../src/types.ts';
+import { CAP_MESSAGE_KEY, type CapWeatherAlert } from './cap.ts';
 import { fetchGlobalAlerts } from './global.ts';
 import { fetchIndiaAlerts } from './india.ts';
 import { fetchNationalAlerts } from './national.ts';
 import { fetchKolkataAlerts, supportsKolkata } from './kolkata.ts';
 import { warningSourceFallback } from '../src/warning-sources.ts';
 
-type SourceResult = AlertResult & {
+interface SourceResult extends AlertResult {
+  alerts: CapWeatherAlert[];
   excludedCapKeys?: string[];
   revokedCapKeys?: string[];
   upcomingDocuments?: number;
   upcomingAt?: number;
-};
+}
 type Loader = (place: Place, signal?: AbortSignal) => Promise<SourceResult>;
 interface SourceSpec {
   id: string;
@@ -139,7 +141,8 @@ export function createLocalAlertAdapter(
     });
     if (!available.length) throw new Error('Neither official warning source could be verified.');
     const primary = available.find(({ spec }) => spec.id === specs[0].id)?.result;
-    const revoked = available.flatMap(({ result }) => result.revokedCapKeys ?? []);
+    const revoked = new Set(available.flatMap(({ result }) => result.revokedCapKeys ?? []));
+    const excluded = new Set(primary?.excludedCapKeys);
     const alerts = new Map<string, WeatherAlert>();
     const content = new Set<string>();
     const now = Date.now();
@@ -151,7 +154,8 @@ export function createLocalAlertAdapter(
     );
     for (const { spec, result } of available) {
       for (const alert of result.alerts) {
-        if (alert.expires <= now || revoked.some((key) => alert.id.startsWith(key))) continue;
+        const messageKey = alert[CAP_MESSAGE_KEY];
+        if (alert.expires <= now || (messageKey !== undefined && revoked.has(messageKey))) continue;
         if (alert.effective > now) {
           later = true;
           laterTimes.push(alert.effective);
@@ -160,13 +164,13 @@ export function createLocalAlertAdapter(
         // A directly inspected document (including an expired, cancelled or nonmatching one)
         // takes precedence over an indexed copy, even when it has no displayed alert. The direct
         // adapter omits current documents it could not evaluate for lack of polygon/circle.
-        if (spec.id === 'wmo' && primary?.excludedCapKeys?.some((key) => alert.id.startsWith(key)))
-          continue;
+        if (spec.id === 'wmo' && messageKey !== undefined && excluded.has(messageKey)) continue;
         // Some BMKG documents regenerate their identifier while preserving the entire bulletin.
         // Only exact authority/text/area/validity matches collapse; never normalize arbitrary IDs.
         const fingerprint = JSON.stringify([
           alert.source,
           alert.event,
+          alert.severity,
           alert.title,
           alert.sent,
           alert.effective,

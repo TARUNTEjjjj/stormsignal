@@ -1,8 +1,10 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import type { AlertResult, Place, WeatherAlert } from '../src/types.ts';
+import type { AlertResult, Place } from '../src/types.ts';
 import {
   activeCapRecords,
   capAreaText,
+  CAP_MESSAGE_KEY,
+  capReferenceKey,
   capReferencesInForce,
   newestFirst,
   parseCap,
@@ -11,6 +13,7 @@ import {
   upcomingCapRecords,
   type CapArea,
   type CapDocument,
+  type CapWeatherAlert,
 } from './cap.ts';
 import { capAreaGeometry, capPolygonContains } from './global.ts';
 import { LIVE_TTL_MS, requestText, type TextOptions, type TextResult } from './http.ts';
@@ -18,7 +21,7 @@ import { LIVE_TTL_MS, requestText, type TextOptions, type TextResult } from './h
 type RequestText = (url: string, options?: TextOptions) => Promise<TextResult>;
 export interface NationalAlertResult extends AlertResult {
   /**
-   * Exact verified document/reference prefixes supersede possibly older WMO copies. A current
+   * Exact verified message and reference keys supersede possibly older WMO copies. A current
    * document this check could not evaluate at the point (an area without polygon or circle) is
    * left out, so WMO's area-description/geocode match for it stays visible. An Update's
    * references are listed once it is in effect.
@@ -169,8 +172,6 @@ function contains(area: CapArea, place: Place): boolean {
     })
   );
 }
-const key = (document: Pick<CapDocument, 'sender' | 'identifier'>) =>
-  `${document.sender}/${document.identifier}/`;
 /** Point matching here uses polygons and circles only; such an area cannot be evaluated. */
 const withoutGeometry = (area: CapArea) => !area.polygons.length && !area.circles.length;
 
@@ -270,13 +271,15 @@ export function createNationalAlertAdapter(
       const unevaluated = new Set(
         active
           .filter((document) => document.infos.some((info) => info.areas.some(withoutGeometry)))
-          .map(key),
+          .map(capReferenceKey),
       );
       const excludedCapKeys = [
         ...new Set(
           actual.flatMap((document) => [
-            ...(unevaluated.has(key(document)) ? [] : [key(document)]),
-            ...(capReferencesInForce(document, now()) ? document.references.map(key) : []),
+            ...(unevaluated.has(capReferenceKey(document)) ? [] : [capReferenceKey(document)]),
+            ...(capReferencesInForce(document, now())
+              ? document.references.map(capReferenceKey)
+              : []),
           ]),
         ),
       ];
@@ -286,7 +289,7 @@ export function createNationalAlertAdapter(
         );
         return matched.length ? [Math.min(...matched.map((info) => info.effective))] : [];
       });
-      const alerts: WeatherAlert[] = [];
+      const alerts: CapWeatherAlert[] = [];
       let unmapped = 0;
       for (const document of active) {
         const matching = document.infos.filter((info) => {
@@ -298,14 +301,15 @@ export function createNationalAlertAdapter(
           ? matching.filter((info) => /^en(?:-|$)/i.test(info.language))
           : matching.filter((info) => info.language === matching[0]?.language);
         const url = loaded.find(
-          (item) => key(item.document) === key(document) && item.document.sent === document.sent,
+          (item) => capReferenceKey(item.document) === capReferenceKey(document),
         )!.url;
         for (const info of preferred) {
           const areas = info.areas.filter((area) => contains(area, place));
           alerts.push({
             // WMO matches blocks this check cannot evaluate, so both number a block by its place
             // in the document: one id then names the same block in each source.
-            id: `${key(document)}${info.position}`.slice(0, 2000),
+            id: `${document.sender}/${document.identifier}/${info.position}`.slice(0, 2000),
+            [CAP_MESSAGE_KEY]: capReferenceKey(document),
             title: info.headline || info.event,
             event: info.event,
             severity: info.severity,

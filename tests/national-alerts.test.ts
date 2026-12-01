@@ -1,11 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { capReferenceKey } from '../server/cap';
 import { createNationalAlertAdapter } from '../server/national';
 import { LIVE_TTL_MS, type TextOptions } from '../server/http';
 import type { Place } from '../src/types';
 
 const now = Date.parse('2026-11-01T00:00:00Z');
 const sent = new Date(now - 60_000).toISOString();
+const messageKey = (id: number, issued = sent) =>
+  capReferenceKey({
+    sender: 'agency@example.gov',
+    identifier: `alert-${id}`,
+    sent: Date.parse(issued),
+  });
 const future = new Date(now + 3_600_000).toISOString();
 const old = new Date(now - 3_600_000).toISOString();
 const manila: Place = {
@@ -81,7 +88,7 @@ test('direct PAGASA CAP preserves official point warning and original publicatio
   assert.equal(r.partial, true);
   assert.equal(r.fetchedAt, now - 1000);
   assert.equal(r.feedUpdatedAt, Date.parse(sent));
-  assert.deepEqual(r.excludedCapKeys, ['agency@example.gov/alert-1/']);
+  assert.deepEqual(r.excludedCapKeys, [messageKey(1)]);
   assert.match(r.coverage, /not an all-clear/);
 });
 
@@ -109,7 +116,7 @@ test('point outside polygon and geometry-free labels cannot be presented as loca
   assert.equal(r.alerts.length, 0);
   // Only the polygon document was evaluated at this point; the geometry-free one cannot suppress
   // a WMO copy matched by its area description or geocode.
-  assert.deepEqual(r.excludedCapKeys, ['agency@example.gov/alert-1/']);
+  assert.deepEqual(r.excludedCapKeys, [messageKey(1)]);
   assert.match(r.coverage, /no usable point geometry/);
 });
 
@@ -121,7 +128,7 @@ test('information with no area at all is disclosed as having no usable point geo
   assert.equal(r.alerts.length, 0);
   assert.match(r.coverage, /no usable point geometry/);
   // WMO cannot match information without an area either, so the document still counts as checked.
-  assert.deepEqual(r.excludedCapKeys, ['agency@example.gov/alert-1/']);
+  assert.deepEqual(r.excludedCapKeys, [messageKey(1)]);
 });
 
 test('only documents evaluated at the point, and referenced originals, suppress WMO copies', async () => {
@@ -167,9 +174,9 @@ test('only documents evaluated at the point, and referenced originals, suppress 
     ['agency@example.gov/alert-6/0'],
   );
   assert.deepEqual([...r.excludedCapKeys].sort(), [
-    'agency@example.gov/alert-3/',
-    'agency@example.gov/alert-5/',
-    'agency@example.gov/alert-6/',
+    messageKey(3, earlier),
+    messageKey(5, earlier),
+    messageKey(6),
   ]);
   assert.match(r.coverage, /no usable point geometry/);
 });
@@ -184,18 +191,9 @@ test('original CAP circles include nearby point and exclude distant point', asyn
 });
 
 test('expired, future-effective, missing-expiry, test and restricted bulletins do not become current warnings', async () => {
+  const earlier = new Date(now - 7_200_000).toISOString();
   const docs = new Map([
-    [
-      ph(1),
-      cap(1, {
-        infos: info({ expires: old })
-          .replace(
-            `<effective>${sent}</effective>`,
-            `<effective>${new Date(now - 7_200_000).toISOString()}</effective>`,
-          )
-          .replaceAll(sent, new Date(now - 7_200_000).toISOString()),
-      }).replace(`<sent>${sent}</sent>`, `<sent>${new Date(now - 7_200_000).toISOString()}</sent>`),
-    ],
+    [ph(1), cap(1, { infos: info({ expires: old }) }).replaceAll(sent, earlier)],
     [ph(2), cap(2, { infos: info({ expires: null }) })],
     [ph(3), cap(3, { status: 'Test' })],
     [ph(4), cap(4, { scope: 'Restricted' })],
@@ -212,22 +210,19 @@ test('expired, future-effective, missing-expiry, test and restricted bulletins d
   const r = await harness(atom([...docs.keys()]), docs).fetch(manila);
   assert.equal(r.alerts.length, 0);
   assert.match(r.coverage, /without a stated expiry/);
-  assert.ok(r.excludedCapKeys.includes('agency@example.gov/alert-1/'));
-  assert.ok(!r.excludedCapKeys.includes('agency@example.gov/alert-3/'));
-  assert.ok(!r.excludedCapKeys.includes('agency@example.gov/alert-4/'));
+  assert.ok(r.excludedCapKeys.includes(messageKey(1, earlier)));
+  assert.ok(!r.excludedCapKeys.includes(messageKey(3)));
+  assert.ok(!r.excludedCapKeys.includes(messageKey(4)));
 });
 
-test('cancellation and expired updates suppress original and emit WMO exclusion prefixes', async () => {
+test('cancellation and expired updates suppress original and emit WMO exclusion keys', async () => {
   const docs = new Map([
     [ph(1), cap(1)],
     [ph(2), cap(2, { type: 'Cancel', infos: '', refs: `agency@example.gov,alert-1,${sent}` })],
   ]);
   const r = await harness(atom([...docs.keys()]), docs).fetch(manila);
   assert.equal(r.alerts.length, 0);
-  assert.deepEqual([...r.excludedCapKeys].sort(), [
-    'agency@example.gov/alert-1/',
-    'agency@example.gov/alert-2/',
-  ]);
+  assert.deepEqual([...r.excludedCapKeys].sort(), [messageKey(1), messageKey(2)]);
 });
 
 test('a Cancel whose information ends at its issue time removes the warning it references', async () => {
@@ -245,10 +240,7 @@ test('a Cancel whose information ends at its issue time removes the warning it r
   const r = await harness(atom([...docs.keys()]), docs).fetch(manila);
   assert.equal(r.alerts.length, 0);
   assert.doesNotMatch(r.coverage, /could not be verified/);
-  assert.deepEqual([...r.excludedCapKeys].sort(), [
-    'agency@example.gov/alert-1/',
-    'agency@example.gov/alert-2/',
-  ]);
+  assert.deepEqual([...r.excludedCapKeys].sort(), [messageKey(1), messageKey(2)]);
 });
 
 test('an Alert whose expiry precedes its issue time is reported as not verified, never as an empty result', async () => {
@@ -269,7 +261,7 @@ test('an Alert whose expiry precedes its issue time is reported as not verified,
   assert.match(r.coverage, /1 of 2 selected recent bulletins verified/);
   assert.match(r.coverage, /1 selected bulletin\(s\) could not be verified/);
   // It was not verified, so it does not suppress WMO's copy of that bulletin either.
-  assert.deepEqual(r.excludedCapKeys, ['agency@example.gov/alert-1/']);
+  assert.deepEqual(r.excludedCapKeys, [messageKey(1)]);
 });
 
 test('a matched bulletin taking effect later is disclosed; a pending Update keeps the original', async () => {
@@ -314,7 +306,7 @@ test('a matched bulletin taking effect later is disclosed; a pending Update keep
   assert.match(both.coverage, /1 matched bulletin\(s\) take effect later/);
   // Until the Update takes effect it does not withdraw WMO's copy of the original either.
   const updateOnly = await harness(atom([ph(3)]), new Map([[ph(3), update]])).fetch(manila);
-  assert.deepEqual(updateOnly.excludedCapKeys, ['agency@example.gov/alert-3/']);
+  assert.deepEqual(updateOnly.excludedCapKeys, [messageKey(3)]);
 });
 
 test('national work is bounded at 20 unique documents and 4 simultaneous requests', async () => {
@@ -580,8 +572,8 @@ test('an expired update still excludes its original from supplemental WMO warnin
   ]);
   const result = await harness(atom([...documents.keys()]), documents).fetch(manila);
   assert.equal(result.alerts.length, 0);
-  assert.ok(result.excludedCapKeys.includes('agency@example.gov/alert-1/'));
-  assert.ok(result.excludedCapKeys.includes('agency@example.gov/alert-2/'));
+  assert.ok(result.excludedCapKeys.includes(messageKey(1)));
+  assert.ok(result.excludedCapKeys.includes(messageKey(2, earlier)));
 });
 
 test('PAGASA namespace and CAP link type cannot be replaced by another XML vocabulary', async () => {

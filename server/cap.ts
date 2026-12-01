@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import type { WeatherAlert } from '../src/types.ts';
 import { AREA_TEXT_LIMIT, areaNamesText } from '../src/presentation.ts';
 
 export interface CapReference {
@@ -412,7 +413,12 @@ export function parseCap(raw: string, now = Date.now()): CapDocument {
     infos,
   };
 }
-const key = (d: CapReference) => `${d.sender}\u0000${d.identifier}\u0000${d.sent}`;
+// CAP references identify the entire message, including when it was issued. Keep this identity
+// apart from the public alert id, which identifies one info block and is bounded for storage.
+export const CAP_MESSAGE_KEY = Symbol('CAP message key');
+export type CapWeatherAlert = WeatherAlert & { [CAP_MESSAGE_KEY]?: string };
+export const capReferenceKey = (d: CapReference) =>
+  `${d.sender}\u0000${d.identifier}\u0000${d.sent}`;
 
 /**
  * A Cancel withdraws the messages it references when issued. An Update supersedes them once any of
@@ -435,11 +441,13 @@ function capRecords(
     (d) => d.status === 'Actual' && d.scope === 'Public' && d.sent <= now + 300_000,
   );
   const suppressed = new Set(
-    eligible.filter((d) => capReferencesInForce(d, now)).flatMap((d) => d.references.map(key)),
+    eligible
+      .filter((d) => capReferencesInForce(d, now))
+      .flatMap((d) => d.references.map(capReferenceKey)),
   );
   const seen = new Set<string>();
   return eligible.flatMap((d) => {
-    const identity = key(d);
+    const identity = capReferenceKey(d);
     if (!['Alert', 'Update'].includes(d.msgType) || suppressed.has(identity) || seen.has(identity))
       return [];
     seen.add(identity);

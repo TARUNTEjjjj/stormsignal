@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { capReferenceKey } from '../server/cap';
 import {
   capPolygonContains,
   capPolygonGeoJson,
@@ -699,7 +700,13 @@ test('a matched document that takes effect later is disclosed; a pending Update 
     ),
   );
   // Only the Update in effect withdraws its original from another source.
-  assert.deepEqual(result.revokedCapKeys, ['weather@example.gov/alert-8/']);
+  assert.deepEqual(result.revokedCapKeys, [
+    capReferenceKey({
+      sender: 'weather@example.gov',
+      identifier: 'alert-8',
+      sent: Date.parse(issued),
+    }),
+  ]);
 });
 
 test('caller abort returns promptly even if a shared source request is pending', async () => {

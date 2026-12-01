@@ -2,6 +2,8 @@ import type { AlertResult, Place, WeatherAlert } from '../src/types.ts';
 import {
   activeCapRecords,
   capAreaText,
+  CAP_MESSAGE_KEY,
+  capReferenceKey,
   capReferencesInForce,
   parseCap,
   upcomingCapNote,
@@ -9,6 +11,7 @@ import {
   type CapArea,
   type CapDocument,
   type CapInfo,
+  type CapWeatherAlert,
 } from './cap.ts';
 import { LIVE_TTL_MS, requestText, type TextOptions, type TextResult } from './http.ts';
 
@@ -393,13 +396,14 @@ function toAlert(
   info: CapInfo,
   candidate: Candidate,
   place: Place,
-): WeatherAlert {
+): CapWeatherAlert {
   const matching = matchingAreas(info, candidate, place);
   const capUrl = `${ORIGIN}/v2/cap-alerts/${candidate.path}`;
   return {
     // The block's place in the document, as in the direct national check: the two match different
     // blocks, and one id must name the same block in both.
     id: `${document.sender}/${document.identifier}/${info.position}`.slice(0, 2000),
+    [CAP_MESSAGE_KEY]: capReferenceKey(document),
     title: info.headline || info.event,
     event: info.event,
     severity: info.severity,
@@ -525,15 +529,13 @@ export function createGlobalAlertAdapter(
         string,
         { document: CapDocument; path: string; fetchedAt: number }
       >();
-      const identity = (document: CapDocument) =>
-        `${document.sender}\u0000${document.identifier}\u0000${document.sent}`;
       // Matched documents that take effect later are disclosed with their earliest effective time.
       const upcoming = upcomingCapRecords(
         loaded.map((item) => item.document),
         now,
       ).flatMap((document) => {
         const candidate = loaded.find(
-          (item) => identity(item.document) === identity(document),
+          (item) => capReferenceKey(item.document) === capReferenceKey(document),
         )!.candidate;
         const matched = document.infos.filter(
           (info) => matchingAreas(info, candidate, place).length,
@@ -542,7 +544,7 @@ export function createGlobalAlertAdapter(
       });
       const translate = async (document: CapDocument) => {
         const candidate = loaded.find(
-          (item) => identity(item.document) === identity(document),
+          (item) => capReferenceKey(item.document) === capReferenceKey(document),
         )?.candidate;
         if (
           !candidate?.englishPath ||
@@ -582,7 +584,7 @@ export function createGlobalAlertAdapter(
             translated &&
             placement(translated, candidate, place) === placement(document, candidate, place)
           )
-            translations.set(identity(document), {
+            translations.set(capReferenceKey(document), {
               document: translated,
               path: candidate.englishPath,
               fetchedAt: result.fetchedAt,
@@ -600,7 +602,7 @@ export function createGlobalAlertAdapter(
       signal?.throwIfAborted();
       let unmatched = 0;
       for (const original of active) {
-        const translation = translations.get(identity(original));
+        const translation = translations.get(capReferenceKey(original));
         const document = translation?.document ?? original;
         const checked = loaded.find(
           (item) =>
@@ -658,7 +660,7 @@ export function createGlobalAlertAdapter(
               document.status === 'Actual' &&
               document.scope === 'Public' &&
               capReferencesInForce(document, now)
-                ? document.references.map((ref) => `${ref.sender}/${ref.identifier}/`)
+                ? document.references.map(capReferenceKey)
                 : [],
             ),
           ),

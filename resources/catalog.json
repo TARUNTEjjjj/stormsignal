@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "project": "stormsignal",
   "title": "StormSignal evidence resources",
-  "fetchedAt": "2026-12-04T04:50:34.163Z",
-  "attemptedAt": "2026-12-04T04:50:15.104Z",
+  "fetchedAt": "2026-12-05T12:38:58.181Z",
+  "attemptedAt": "2026-12-05T12:38:40.373Z",
   "status": "live",
   "errors": [],
   "excludedSeeds": [],
@@ -43,14 +43,14 @@
       "license": "BSD-3-Clause",
       "category": "weather",
       "sourceQuery": "repo:Unidata/MetPy",
-      "fetchedAt": "2026-12-04T04:50:22.108Z",
+      "fetchedAt": "2026-12-05T12:38:46.591Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:weather",
         "repo:Unidata/MetPy"
       ],
-      "score": 70.72,
+      "score": 70.69,
       "reason": "Weather and climate data tools resource; 1459 GitHub stars."
     },
     {
@@ -70,20 +70,20 @@
         "weather-data",
         "weather-station"
       ],
-      "stars": 667,
+      "stars": 668,
       "forks": 81,
       "pushedAt": "2026-11-11T12:42:04.000Z",
       "license": "MIT",
       "category": "weather",
       "sourceQuery": "topic:weather",
-      "fetchedAt": "2026-12-04T04:50:17.373Z",
+      "fetchedAt": "2026-12-05T12:38:41.956Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:weather"
       ],
-      "score": 68.54,
-      "reason": "Weather and climate data tools resource; 667 GitHub stars."
+      "score": 68.51,
+      "reason": "Weather and climate data tools resource; 668 GitHub stars."
     },
     {
       "id": 65852069,
@@ -100,20 +100,20 @@
         "weather",
         "wrf"
       ],
-      "stars": 1821,
-      "forks": 910,
+      "stars": 1822,
+      "forks": 911,
       "pushedAt": "2026-11-23T21:49:02.000Z",
       "license": null,
       "category": "weather",
       "sourceQuery": "topic:weather",
-      "fetchedAt": "2026-12-04T04:50:17.373Z",
+      "fetchedAt": "2026-12-05T12:38:41.956Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:weather"
       ],
-      "score": 56.03,
-      "reason": "Weather and climate data tools resource; 1821 GitHub stars."
+      "score": 56,
+      "reason": "Weather and climate data tools resource; 1822 GitHub stars."
     },
     {
       "id": 782634112,
@@ -126,20 +126,20 @@
         "deep-learning",
         "weather"
       ],
-      "stars": 1276,
+      "stars": 1277,
       "forks": 303,
-      "pushedAt": "2026-12-04T00:01:41.000Z",
+      "pushedAt": "2026-12-05T00:47:59.000Z",
       "license": "Apache-2.0",
       "category": "weather",
       "sourceQuery": "topic:weather",
-      "fetchedAt": "2026-12-04T04:50:17.373Z",
+      "fetchedAt": "2026-12-05T12:38:41.956Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:weather"
       ],
-      "score": 55.53,
-      "reason": "Weather and climate data tools resource; 1276 GitHub stars."
+      "score": 55.52,
+      "reason": "Weather and climate data tools resource; 1277 GitHub stars."
     },
     {
       "id": 51397392,
@@ -157,17 +157,17 @@
       ],
       "stars": 1217,
       "forks": 347,
-      "pushedAt": "2026-11-20T17:36:51.000Z",
+      "pushedAt": "2026-12-04T21:41:34.000Z",
       "license": "Apache-2.0",
       "category": "weather",
       "sourceQuery": "topic:weather",
-      "fetchedAt": "2026-12-04T04:50:17.373Z",
+      "fetchedAt": "2026-12-05T12:38:41.956Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:weather"
       ],
-      "score": 55.07,
+      "score": 55.41,
       "reason": "Weather and climate data tools resource; 1217 GitHub stars."
     },
     {
@@ -184,20 +184,20 @@
         "weather-app",
         "weather-information"
       ],
-      "stars": 30852,
-      "forks": 1283,
+      "stars": 30859,
+      "forks": 1285,
       "pushedAt": "2026-11-24T18:01:43.000Z",
       "license": "Apache-2.0",
       "category": "weather",
       "sourceQuery": "topic:weather",
-      "fetchedAt": "2026-12-04T04:50:17.373Z",
+      "fetchedAt": "2026-12-05T12:38:41.956Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:weather"
       ],
-      "score": 47.19,
-      "reason": "Weather and climate data tools resource; 30852 GitHub stars."
+      "score": 47.16,
+      "reason": "Weather and climate data tools resource; 30859 GitHub stars."
     },
     {
       "id": 21803829,
@@ -216,7 +216,7 @@
       "license": "MIT",
       "category": "weather",
       "sourceQuery": "topic:weather",
-      "fetchedAt": "2026-12-04T04:50:17.373Z",
+      "fetchedAt": "2026-12-05T12:38:41.956Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
@@ -247,7 +247,7 @@
       "license": null,
       "category": "weather",
       "sourceQuery": "topic:weather",
-      "fetchedAt": "2026-12-04T04:50:17.373Z",
+      "fetchedAt": "2026-12-05T12:38:41.956Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
@@ -266,21 +266,21 @@
         "weather-api",
         "weather-forecast"
       ],
-      "stars": 6769,
+      "stars": 6773,
       "forks": 492,
-      "pushedAt": "2026-12-03T16:54:37.000Z",
+      "pushedAt": "2026-12-04T19:19:27.000Z",
       "license": "AGPL-3.0",
       "category": "weather",
       "sourceQuery": "repo:open-meteo/open-meteo",
-      "fetchedAt": "2026-12-04T04:50:19.706Z",
+      "fetchedAt": "2026-12-05T12:38:44.289Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:weather",
         "repo:open-meteo/open-meteo"
       ],
-      "score": 44.14,
-      "reason": "Weather and climate data tools resource; 6769 GitHub stars."
+      "score": 44.13,
+      "reason": "Weather and climate data tools resource; 6773 GitHub stars."
     },
     {
       "id": 26971815,
@@ -303,13 +303,13 @@
       "license": "ISC",
       "category": "weather",
       "sourceQuery": "topic:weather",
-      "fetchedAt": "2026-12-04T04:50:17.373Z",
+      "fetchedAt": "2026-12-05T12:38:41.956Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:weather"
       ],
-      "score": 43.85,
+      "score": 43.82,
       "reason": "Weather and climate data tools resource; 8578 GitHub stars."
     },
     {
@@ -338,20 +338,20 @@
         "waterfall",
         "weather"
       ],
-      "stars": 4921,
+      "stars": 4920,
       "forks": 856,
       "pushedAt": "2026-11-30T21:25:16.000Z",
       "license": "GPL-3.0",
       "category": "weather",
       "sourceQuery": "topic:weather",
-      "fetchedAt": "2026-12-04T04:50:17.373Z",
+      "fetchedAt": "2026-12-05T12:38:41.956Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:weather"
       ],
-      "score": 43.37,
-      "reason": "Weather and climate data tools resource; 4921 GitHub stars."
+      "score": 43.33,
+      "reason": "Weather and climate data tools resource; 4920 GitHub stars."
     },
     {
       "id": 13221727,
@@ -367,18 +367,18 @@
         "xarray"
       ],
       "stars": 4249,
-      "forks": 1522,
+      "forks": 1531,
       "pushedAt": "2026-12-03T09:29:51.000Z",
       "license": "Apache-2.0",
       "category": "weather",
       "sourceQuery": "repo:pydata/xarray",
-      "fetchedAt": "2026-12-04T04:50:24.467Z",
+      "fetchedAt": "2026-12-05T12:38:48.967Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "repo:pydata/xarray"
       ],
-      "score": 43.12,
+      "score": 43.08,
       "reason": "Weather and climate data tools resource; 4249 GitHub stars."
     },
     {
@@ -404,11 +404,11 @@
       ],
       "stars": 4089,
       "forks": 656,
-      "pushedAt": "2026-12-04T02:25:30.000Z",
+      "pushedAt": "2026-12-05T10:00:09.000Z",
       "license": "MIT",
       "category": "maps",
       "sourceQuery": "topic:geospatial",
-      "fetchedAt": "2026-12-04T04:50:29.438Z",
+      "fetchedAt": "2026-12-05T12:38:53.524Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
@@ -450,13 +450,13 @@
       "license": "MIT",
       "category": "maps",
       "sourceQuery": "topic:geospatial",
-      "fetchedAt": "2026-12-04T04:50:29.438Z",
+      "fetchedAt": "2026-12-05T12:38:53.524Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:geospatial"
       ],
-      "score": 85.81,
+      "score": 85.78,
       "reason": "Geospatial visualization resource; 3393 GitHub stars."
     },
     {
@@ -469,20 +469,20 @@
         "geospatial",
         "maps"
       ],
-      "stars": 1480,
-      "forks": 124,
+      "stars": 1481,
+      "forks": 125,
       "pushedAt": "2026-11-26T18:20:43.000Z",
       "license": "MIT",
       "category": "maps",
       "sourceQuery": "topic:geospatial",
-      "fetchedAt": "2026-12-04T04:50:29.438Z",
+      "fetchedAt": "2026-12-05T12:38:53.524Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:geospatial"
       ],
-      "score": 85.65,
-      "reason": "Geospatial visualization resource; 1480 GitHub stars."
+      "score": 85.62,
+      "reason": "Geospatial visualization resource; 1481 GitHub stars."
     },
     {
       "id": 12152307,
@@ -508,11 +508,11 @@
       ],
       "stars": 966,
       "forks": 136,
-      "pushedAt": "2026-12-03T21:18:15.000Z",
+      "pushedAt": "2026-12-05T09:32:46.000Z",
       "license": "Apache-2.0",
       "category": "maps",
       "sourceQuery": "topic:geospatial",
-      "fetchedAt": "2026-12-04T04:50:29.438Z",
+      "fetchedAt": "2026-12-05T12:38:53.524Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
@@ -547,20 +547,20 @@
         "visualization",
         "webgl"
       ],
-      "stars": 984,
+      "stars": 986,
       "forks": 56,
       "pushedAt": "2026-11-30T04:49:06.000Z",
       "license": "MIT",
       "category": "maps",
       "sourceQuery": "topic:geospatial",
-      "fetchedAt": "2026-12-04T04:50:29.438Z",
+      "fetchedAt": "2026-12-05T12:38:53.524Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:geospatial"
       ],
-      "score": 84.86,
-      "reason": "Geospatial visualization resource; 984 GitHub stars."
+      "score": 84.83,
+      "reason": "Geospatial visualization resource; 986 GitHub stars."
     },
     {
       "id": 209321064,
@@ -590,18 +590,18 @@
         "webgl"
       ],
       "stars": 888,
-      "forks": 81,
+      "forks": 83,
       "pushedAt": "2026-11-29T19:57:54.000Z",
       "license": "CC0-1.0",
       "category": "maps",
       "sourceQuery": "topic:geospatial",
-      "fetchedAt": "2026-12-04T04:50:29.438Z",
+      "fetchedAt": "2026-12-05T12:38:53.524Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:geospatial"
       ],
-      "score": 84.63,
+      "score": 84.59,
       "reason": "Geospatial visualization resource; 888 GitHub stars."
     },
     {
@@ -625,13 +625,13 @@
       "license": "MIT",
       "category": "maps",
       "sourceQuery": "topic:geospatial",
-      "fetchedAt": "2026-12-04T04:50:29.438Z",
+      "fetchedAt": "2026-12-05T12:38:53.524Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:geospatial"
       ],
-      "score": 83.67,
+      "score": 83.63,
       "reason": "Geospatial visualization resource; 586 GitHub stars."
     },
     {
@@ -656,7 +656,7 @@
       "license": "MIT",
       "category": "maps",
       "sourceQuery": "topic:geospatial",
-      "fetchedAt": "2026-12-04T04:50:29.438Z",
+      "fetchedAt": "2026-12-05T12:38:53.524Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
@@ -681,20 +681,20 @@
         "gltf",
         "webgl"
       ],
-      "stars": 16012,
-      "forks": 3907,
-      "pushedAt": "2026-12-04T00:12:09.000Z",
+      "stars": 16017,
+      "forks": 3910,
+      "pushedAt": "2026-12-04T21:27:12.000Z",
       "license": "Apache-2.0",
       "category": "maps",
       "sourceQuery": "topic:geospatial",
-      "fetchedAt": "2026-12-04T04:50:29.438Z",
+      "fetchedAt": "2026-12-05T12:38:53.524Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:geospatial"
       ],
-      "score": 71.02,
-      "reason": "Geospatial visualization resource; 16012 GitHub stars."
+      "score": 71.01,
+      "reason": "Geospatial visualization resource; 16017 GitHub stars."
     },
     {
       "id": 123345344,
@@ -708,20 +708,20 @@
         "mapbox",
         "visualization"
       ],
-      "stars": 12124,
+      "stars": 12127,
       "forks": 1964,
-      "pushedAt": "2026-12-04T03:43:49.000Z",
+      "pushedAt": "2026-12-05T06:33:52.000Z",
       "license": "MIT",
       "category": "maps",
       "sourceQuery": "topic:geospatial",
-      "fetchedAt": "2026-12-04T04:50:29.438Z",
+      "fetchedAt": "2026-12-05T12:38:53.524Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "topic:geospatial"
       ],
-      "score": 70.42,
-      "reason": "Geospatial visualization resource; 12124 GitHub stars."
+      "score": 70.41,
+      "reason": "Geospatial visualization resource; 12127 GitHub stars."
     },
     {
       "id": 931135,
@@ -733,20 +733,20 @@
         "leaflet",
         "maps"
       ],
-      "stars": 46033,
-      "forks": 6308,
+      "stars": 46041,
+      "forks": 6307,
       "pushedAt": "2026-12-03T19:30:41.000Z",
       "license": "BSD-2-Clause",
       "category": "maps",
       "sourceQuery": "repo:Leaflet/Leaflet",
-      "fetchedAt": "2026-12-04T04:50:31.776Z",
+      "fetchedAt": "2026-12-05T12:38:55.864Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "repo:Leaflet/Leaflet"
       ],
-      "score": 53.3,
-      "reason": "Geospatial visualization resource; 46033 GitHub stars."
+      "score": 53.27,
+      "reason": "Geospatial visualization resource; 46041 GitHub stars."
     },
     {
       "id": 319779344,
@@ -761,20 +761,20 @@
         "typescript",
         "webgl2"
       ],
-      "stars": 12246,
-      "forks": 1381,
-      "pushedAt": "2026-12-03T08:23:38.000Z",
+      "stars": 12254,
+      "forks": 1386,
+      "pushedAt": "2026-12-04T22:34:09.000Z",
       "license": null,
       "category": "maps",
       "sourceQuery": "repo:maplibre/maplibre-gl-js",
-      "fetchedAt": "2026-12-04T04:50:34.163Z",
+      "fetchedAt": "2026-12-05T12:38:58.181Z",
       "provenance": "github",
       "stale": false,
       "sourceQueries": [
         "repo:maplibre/maplibre-gl-js"
       ],
-      "score": 50.42,
-      "reason": "Geospatial visualization resource; 12246 GitHub stars."
+      "score": 50.43,
+      "reason": "Geospatial visualization resource; 12254 GitHub stars."
     }
   ]
 }

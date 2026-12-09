@@ -23,11 +23,11 @@ Discovery searches public non-forked, non-archived repositories with at least 50
 
 Stars measure popularity, not correctness or suitability. No source code, README instructions or remote scripts are executed. Newly discovered entries are links and normalized metadata; they do not automatically enter assessment, warning, or training data. Application-content imports must use a dedicated adapter with source, format, rights and validation appropriate to that data.
 
-The refresh job uses rate-limit cooldowns and conditional requests when its local sidecar exists. Hosted Actions runners start without that ignored sidecar, so daily CI fetches bounded fresh metadata; API serving always uses the public snapshot. Failed or incomplete sources preserve their last good entries with stale/error information. A cold start can provide clearly marked curated links with unknown star counts. Public snapshots omit the transport cache, stored in ignored `catalog.json.cache.json`. The API checks time-based freshness; the resource explorer labels the published snapshot and shows observation dates rather than describing historical metadata as a live feed.
+The refresh command uses rate-limit cooldowns and conditional requests when its local sidecar exists. Failed or incomplete sources preserve their last good entries with stale/error information. A cold start can provide clearly marked curated links with unknown star counts. Public snapshots omit the transport cache, stored in ignored `catalog.json.cache.json`. The API checks time-based freshness; the resource explorer labels the published snapshot and shows observation dates rather than describing historical metadata as a live feed.
 
-## Automated updates
+## Catalog validation and manual updates
 
-`.github/workflows/resources.yml` tests changes and, after it reaches the default branch, refreshes once daily or through **Run workflow**. A usable validated refresh commits only the public snapshot, `resources/catalog.json`. Partial refreshes publish validated last-good entries with stale/error information and a workflow warning. Fatal refresh or validation errors stop before committing; branch protections can also prevent the bot push. The workflow has read-only permissions for tests and grants content-write permission only to the refresh job.
+`.github/workflows/resources.yml` runs read-only validation on pushes and pull requests; scheduled GitHub Action auto-commits and Dependabot automation are disabled. To update `resources/catalog.json` manually, run `npm run resources:refresh` and review the diff before committing.
 
 The deployed resource explorer fetches the latest public catalog from this repository's default branch through GitHub's raw-content CDN, with bounded requests and project/schema validation. It uses the bundled snapshot when remote metadata is unavailable. CDN caching can briefly delay new entries; the interface shows observation dates and its data source. A catalog-only update therefore reaches the deployed explorer without rebuilding the application. Application code changes still follow the existing deployment procedure. The optional local API reads the on-disk snapshot; no GitHub credential goes into a browser build.
 
@@ -40,7 +40,7 @@ Implementation follows the official [GitHub search API](https://docs.github.com/
 
 ## Automatic checks and offline collections in the web app
 
-While the resource library is open, or the dashboard is open in Full workspace with a connection, the browser checks the fixed public GitHub snapshot on startup and every 15 minutes after the preceding check completes. Returning to a tab, restoring it from the back/forward cache, or reconnecting checks again when due. Background-tab throttling and device sleep can defer a timer; a closed browser does not run these checks. This is separate from the daily server-side GitHub collection job.
+While the resource library is open, or the dashboard is open in Full workspace with a connection, the browser checks the fixed public GitHub snapshot on startup and every 15 minutes after the preceding check completes. Returning to a tab, restoring it from the back/forward cache, or reconnecting checks again when due. Background-tab throttling and device sleep can defer a timer; a closed browser does not run these checks.
 
 Validated public metadata is saved in this site's IndexedDB storage. The saved edition is available immediately on later visits, and an older CDN response cannot replace newer saved data. Network or validation failures preserve the last valid collection; storage denial or quota failures are reported without blocking the library. Source observation dates remain unchanged, and the library distinguishes the last successful check from the collection date.
 

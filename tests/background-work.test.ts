@@ -330,7 +330,7 @@ test('the privacy page names every other party that background work contacts', a
     assert.ok(privacy.includes(host), `docs/privacy.md does not name ${host}`);
 });
 
-test('the resource-library README describes what this project stores, commits and checks', () => {
+test('the resource-library README and workflow keep checks read-only without auto-commits', () => {
   const readme = readFileSync('resources/README.md', 'utf8');
   // Text carried over from another product that shares the resource library.
   assert.doesNotMatch(
@@ -338,15 +338,8 @@ test('the resource-library README describes what this project stores, commits an
     /Forge for Mac|native bundle|study (?:sessions?|progress)|learning progress/i,
   );
   const workflow = readFileSync('.github/workflows/resources.yml', 'utf8');
-  const committed = [...workflow.matchAll(/git add (.+)/g)].map((match) => match[1].trim());
-  assert.deepEqual(committed, ['resources/catalog.json']);
-  const commits = readme.split(/(?<=\.)\s+/).find((sentence) => sentence.includes('commits only'));
-  assert.ok(commits, 'the README says what a refresh commits');
-  assert.ok(
-    committed.every((path) => commits.includes(path)),
-    commits,
-  );
-  assert.doesNotMatch(commits, /\(and /, 'a refresh commits nothing else');
+  assert.doesNotMatch(workflow, /\bschedule:|contents:\s*write|\bgit\s+(?:commit|push|add)\b/);
+  assert.match(readme, /resources\/catalog\.json/);
 });
 
 test('choosing the connection mode already in use keeps page alerts on; a real change ends them', () => {

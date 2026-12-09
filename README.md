@@ -3,7 +3,7 @@
 [![Validate](https://github.com/TARUNTEjjjj/stormsignal/actions/workflows/ci.yml/badge.svg)](https://github.com/TARUNTEjjjj/stormsignal/actions/workflows/ci.yml)
 [![Resource catalog](https://github.com/TARUNTEjjjj/stormsignal/actions/workflows/resources.yml/badge.svg)](https://github.com/TARUNTEjjjj/stormsignal/actions/workflows/resources.yml)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12.0-brightgreen.svg)](https://nodejs.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-blue.svg)](https://www.typescriptlang.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7.0-blue.svg)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61dafb.svg)](https://react.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -96,6 +96,6 @@ Release builds include `/third-party-licenses.md` for both the browser bundles a
 
 ## GitHub resource collection
 
-Explore the project-specific [resource catalog](resources/README.md): curated references, star-ranked discovery, dated source metadata, cached failure recovery and an optional read-only server API. The daily refresh workflow updates the public catalog. The resource library reads the latest GitHub snapshot with a bundled offline fallback; application-code updates still follow the existing deployment process.
+Explore the project-specific [resource catalog](resources/README.md): curated references, star-ranked discovery, dated source metadata, cached failure recovery and an optional read-only server API. The catalog snapshot is updated manually rather than by scheduled GitHub Actions. The resource library reads the latest GitHub snapshot with a bundled offline fallback; application-code updates still follow the existing deployment process.
 
 The web resource library now checks for fresh public metadata every 15 minutes while it is open, or while the dashboard is open in Full workspace with a connection, and saves the latest validated collection for offline visits. It shows successful-check and source-observation dates separately, preserves good data during failures, and keeps its offline storage separate from application progress. See [resource update and offline behavior](resources/README.md#automatic-checks-and-offline-collections-in-the-web-app).

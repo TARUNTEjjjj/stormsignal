@@ -70,10 +70,10 @@ import {
 } from './globe-shaders';
 import type { Place } from './types';
 
-const FOV = 30;
+export const FOV = 30;
 /** The camera orbits with north up, so the centre of the view stays within this latitude. */
 export const MAX_LATITUDE = 80;
-const MIN_DISTANCE = 1.32;
+export const MIN_DISTANCE = 1.32;
 const ATMOSPHERE = 1.16;
 export const OUTLINE_RADIUS = 1.003;
 /** Auto-rotation's speed (OrbitControls): 1.2° a second, so the place stays on the near side. */
@@ -191,6 +191,8 @@ export interface GlobeEvents {
   wheel(): void;
   /** The view moved closer than its default distance, or back. */
   zoomed(closer: boolean): void;
+  /** A wheel or pinch zoom ended at street-map handoff distance. */
+  ground?(): void;
   lost(): void;
   restored(): void;
   /** Drawing a frame failed: the globe stops, says so and lets go of its graphics memory. */
@@ -317,6 +319,7 @@ export function createGlobe(
         dailyMix: { value: 0 },
         dailyShown: { value: 0 },
         hatchStep: { value: 4 },
+        detail: { value: 0 },
         sun: { value: sun },
         teal: { value: teal },
         violet: { value: violet },
@@ -510,7 +513,7 @@ export function createGlobe(
     satCore.position.z = 0.0005;
     beacon.add(satHalo, satCore);
     const footprint = new Mesh(ring, flat(orbitColour, 0.56));
-    footprint.scale.setScalar(0.022);
+    footprint.name = 'satellite-footprint';
     orbitGroup.add(arcLine, trackMesh, beacon, footprint);
     return { orbit, trackMat, beacon, footprint };
   });
@@ -734,6 +737,10 @@ export function createGlobe(
         closer = !closer;
         events.zoomed(closer);
       }
+      // On approach, lift night detail and clear illustrative overlays away from the ground.
+      const detail = Math.min(1, Math.max(0, (fit - distance) / (fit - MIN_DISTANCE)));
+      earthMaterial.uniforms.detail.value = detail;
+      orbitGroup.visible = jetStreamGroup.visible = !closer;
       selected.scale.setScalar(scale);
       for (const marker of savedGroup.children) marker.scale.setScalar(scale);
       for (const beacon of beaconGroup.children) beacon.scale.setScalar(scale);
@@ -757,7 +764,7 @@ export function createGlobe(
         beacon.scale.setScalar(scale);
         footprint.position.set(...ground);
         footprint.lookAt(ground[0] * 2, ground[1] * 2, ground[2] * 2);
-        footprint.scale.setScalar(scale);
+        footprint.scale.setScalar(0.022 * scale);
       }
       for (const material of jetStreamMaterials) material.uniforms.time.value = phase;
       for (const coneMat of beaconCones)
@@ -795,6 +802,7 @@ export function createGlobe(
 
   const resize = () => {
     const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     width = Math.max(1, Math.round(rect.width));
     height = Math.max(1, Math.round(rect.height));
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -880,10 +888,12 @@ export function createGlobe(
     events.wheel();
   };
   let grabbed: LatLon | null = null;
+  let startDistance = 0;
   const interact = () => {
     flight = null;
     rotate = false;
     controls.autoRotate = false;
+    if (!grabbed) startDistance = camera.position.length();
     grabbed = vectorToLatLon(camera.position.toArray() as Vector);
     touch();
     events.interact();
@@ -891,6 +901,8 @@ export function createGlobe(
   const release = () => {
     const centre = vectorToLatLon(camera.position.toArray() as Vector);
     if (grabbed && angularDistance(grabbed, centre) > 0.1) events.turned();
+    const distance = camera.position.length();
+    if (grabbed && distance < startDistance && distance <= MIN_DISTANCE + 1e-6) events.ground?.();
     grabbed = null;
   };
   controls.addEventListener('start', interact);

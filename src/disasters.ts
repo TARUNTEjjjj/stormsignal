@@ -41,6 +41,11 @@ export interface NearbyDisaster extends DisasterEvent {
   distanceKm: number;
 }
 let cached: DisasterFeed | null = null;
+let cacheUntil = 0;
+
+export function disasterCheckDue(last: number, now: number): boolean {
+  return now < last || now - last >= CACHE_MS;
+}
 
 export function clearDisasterCache(): void {
   cached = null;
@@ -250,7 +255,12 @@ async function page(target: string, signal?: AbortSignal): Promise<unknown> {
 export async function fetchDisasters(signal?: AbortSignal, force = false): Promise<DisasterFeed> {
   signal?.throwIfAborted();
   const now = Date.now();
-  if (!force && cached && now - cached.fetchedAt >= 0 && now - cached.fetchedAt < CACHE_MS)
+  if (
+    !force &&
+    cached &&
+    !disasterCheckDue(cached.fetchedAt, now) &&
+    performance.now() < cacheUntil
+  )
     return cached;
   const since = now - GDACS_RECENT_DAYS * DAY;
   const events = new Map<string, DisasterEvent>();
@@ -293,6 +303,8 @@ export async function fetchDisasters(signal?: AbortSignal, force = false): Promi
     partial,
     recordsRead,
   };
+  signal?.throwIfAborted();
   cached = result;
+  cacheUntil = performance.now() + CACHE_MS;
   return result;
 }

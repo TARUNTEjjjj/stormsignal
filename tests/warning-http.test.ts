@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test, type TestContext } from 'node:test';
-import { clearWarningCache, requestText } from '../server/http';
+import { clearWarningCache, LIVE_TTL_MS, requestText, sourceDocument } from '../server/http';
 
 const SOURCE = 'https://severeweather.wmo.int/f/ows/test.json';
 const START = Date.UTC(2026, 10, 1, 3);
@@ -406,6 +406,16 @@ test('text read in a declared encoding is cached as UTF-8 and read back unchange
   assert.equal(calls.length, 1);
 });
 
+test('legacy text that expands past the UTF-8 byte limit never pollutes either cache', async () => {
+  const edge = optionalEdgeCache();
+  mockFetch(async () => new Response(LATIN1_CAP));
+  await assert.rejects(requestText(SOURCE, { maxBytes: LATIN1_CAP.length }), /size limit/);
+  assert.equal(edge.size, 0);
+  mockFetch(async () => new Response('recovered'));
+  assert.equal((await requestText(SOURCE)).text, 'recovered');
+  assert.equal(calls.length, 2);
+});
+
 test('text invalid in UTF-8 and in every encoding it declares is still rejected', async () => {
   const cases: [BodyInit, Record<string, string>][] = [
     // A UTF-8 byte-order mark decides the encoding, whatever the XML declaration says.
@@ -510,6 +520,45 @@ test('memory caching evicts the oldest entries beyond its count bound', async ()
   assert.equal(calls.length, 98);
 });
 
+test('one-off point reads do not evict a hot feed or extend its validity', async () => {
+  mockFetch(async () => new Response('public feed'));
+  const feed = await requestText(SOURCE);
+  for (let i = 0; i < 150; i++) {
+    now += 100;
+    await requestText(`https://severeweather.wmo.int/f/ows/point-${i}.json`);
+    assert.equal(await requestText(SOURCE), feed);
+  }
+  assert.equal(calls.filter(({ target }) => target === SOURCE).length, 1);
+  now = START + LIVE_TTL_MS;
+  assert.equal((await requestText(SOURCE)).fetchedAt, now);
+  assert.equal(calls.filter(({ target }) => target === SOURCE).length, 2);
+});
+
+test('cache fill validation and concurrent viewers share one parse per provider version', async () => {
+  let parses = 0;
+  const document = sourceDocument((raw) => {
+    parses++;
+    return { value: JSON.parse(raw) };
+  });
+  const read = async () => {
+    const result = await requestText(SOURCE, { validate: document.validate });
+    assert.ok(Object.isFrozen(result));
+    return document.read(result).value;
+  };
+  mockFetch(async () => new Response('1'));
+  assert.deepEqual(await Promise.all(Array.from({ length: 100 }, read)), Array(100).fill(1));
+  assert.equal(await read(), 1);
+  assert.equal(calls.length, 1);
+  assert.equal(parses, 1);
+  now += LIVE_TTL_MS;
+  mockFetch(async () => new Response('<html>'));
+  await assert.rejects(read(), SyntaxError);
+  mockFetch(async () => new Response('2'));
+  assert.equal(await read(), 2);
+  assert.equal(calls.length, 3);
+  assert.equal(parses, 3);
+});
+
 test('memory caching also evicts large texts before the count bound is reached', async () => {
   mockFetch(async () => new Response('x'.repeat(1_600_000)));
   const target = (i: number) => `https://severeweather.wmo.int/f/ows/large_${i}.json`;
@@ -602,6 +651,38 @@ test('an optional shared cache retains original times and uses validators after 
   assert.equal(checked.text, 'shared cache text');
   assert.equal(checked.fetchedAt, now);
   assert.equal(new Headers(calls[1].init?.headers).get('if-none-match'), '"shared"');
+});
+
+test('stale memory adopts a newer validated edge copy without a second provider check', async () => {
+  const edge = optionalEdgeCache();
+  mockFetch(async () => new Response('old', { headers: { ETag: '"old"' } }));
+  await requestText(SOURCE);
+  const [key] = edge.keys();
+  // A second isolate in the same data centre refreshed the same source.
+  now += LIVE_TTL_MS + 1_000;
+  edge.set(
+    key,
+    new Response('new', {
+      headers: { ETag: '"new"', 'x-storm-fetched-at': String(now - 1_000) },
+    }),
+  );
+  assert.deepEqual(await requestText(SOURCE), {
+    text: 'new',
+    fetchedAt: now - 1_000,
+    etag: '"new"',
+  });
+  assert.equal(calls.length, 1);
+  // An older edge write arriving late cannot replace the newer revalidation base.
+  edge.set(
+    key,
+    new Response('late', {
+      headers: { ETag: '"late"', 'x-storm-fetched-at': String(START) },
+    }),
+  );
+  now += LIVE_TTL_MS;
+  mockFetch(async () => new Response(null, { status: 304 }));
+  assert.equal((await requestText(SOURCE)).text, 'new');
+  assert.equal(new Headers(calls[1].init?.headers).get('if-none-match'), '"new"');
 });
 
 test('a body that fails its caller check is never kept, so the last good copy is revalidated', async () => {

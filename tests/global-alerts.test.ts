@@ -111,6 +111,34 @@ test('SWIC query is fixed-origin, bounded and preserves longitude/latitude order
   assert.throws(() => globalPointUrl({ latitude: 91, longitude: 0 }));
 });
 
+test('one public source snapshot keeps country, point and expiry decisions independent', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const response = (text: string) => Object.freeze({ text, fetchedAt: now });
+  const registry = response(JSON.stringify({ sources: [source] }));
+  const index = response(JSON.stringify({ type: 'FeatureCollection', features: [feature(1)] }));
+  const detail = response(
+    cap(1, {
+      infos: info({
+        expires: new Date(now + 5_000).toISOString(),
+        area: area('<polygon>-30,151 -29,151 -29,152 -30,152 -30,151</polygon>'),
+      }),
+    }),
+  );
+  const check = createGlobalAlertAdapter(async (url) => {
+    if (url.endsWith('/json/sources.json')) return registry;
+    if (url.includes('/f/ows/')) return index;
+    return detail;
+  });
+  const current = await check(place);
+  assert.equal(current.alerts.length, 1);
+  assert.equal((await check({ ...place, countryCode: 'CA' })).status, 'unsupported');
+  const other = await check({ ...place, name: 'Elsewhere', latitude: -40 });
+  assert.equal(other.scopeLabel, 'Elsewhere');
+  assert.equal(other.alerts.length, 0);
+  t.mock.timers.tick(6_000);
+  assert.equal((await check(place)).alerts.length, 0);
+});
+
 test('point matching handles boundaries and the antimeridian without opposite-world false matches', () => {
   const square = [
     [-1, -10],

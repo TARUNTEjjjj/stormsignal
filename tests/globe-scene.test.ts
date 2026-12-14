@@ -1203,6 +1203,8 @@ test('orbital arcs, ground-track sweeps, and jet-stream ribbons animate under mo
   assert.equal(trackUniforms.length, 2);
   assert.equal(jetUniforms.length, 3);
   assert.equal(satBeacons.length, 2);
+  const footprint = orbits.getObjectByName('satellite-footprint')!;
+  assert.ok(footprint.scale.x > 0 && footprint.scale.x < 0.04, 'footprint does not obscure Earth');
 
   const head0 = trackUniforms[0].headPhase.value as number;
   const jet0 = jetUniforms[0].time.value as number;

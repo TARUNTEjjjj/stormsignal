@@ -1663,3 +1663,98 @@ test('rejected provider bodies are cancelled before returning the original error
     assert.equal(cancelled, true, `Release the unread HTTP ${status} body`);
   }
 });
+
+test('concurrent forecast readers share one transfer and cancellation affects only its caller', async () => {
+  let calls = 0;
+  let transfer: AbortSignal | null | undefined;
+  let finish!: (response: Response) => void;
+  globalThis.fetch = async (_target, init) => {
+    calls++;
+    transfer = init?.signal;
+    return new Promise<Response>((resolve) => (finish = resolve));
+  };
+  const first = new AbortController();
+  const abandoned = fetchForecast(place, first.signal);
+  first.abort();
+  // An effect replacing the same load in this turn reuses the download.
+  const active = [fetchForecast(place), fetchForecast(place)];
+  await assert.rejects(abandoned, { name: 'AbortError' });
+  assert.equal(calls, 1);
+  assert.equal(transfer?.aborted, false);
+  finish(json(forecastPayload()));
+  const [a, b] = await Promise.all(active);
+  assert.equal(a.fetchedAt, b.fetchedAt);
+  assert.equal((await fetchForecast(place)).current.temperature, 28);
+  assert.equal(calls, 1);
+});
+
+test('abandoning the last reader aborts the network and a late result cannot poison a retry', async () => {
+  let transfer: AbortSignal | null | undefined;
+  let finish!: (response: Response) => void;
+  globalThis.fetch = async (_target, init) => {
+    transfer = init?.signal;
+    return new Promise<Response>((resolve) => (finish = resolve));
+  };
+  const caller = new AbortController();
+  const abandoned = fetchForecast(place, caller.signal);
+  caller.abort();
+  await assert.rejects(abandoned, { name: 'AbortError' });
+  assert.equal(transfer?.aborted, true);
+  globalThis.fetch = async () => json(forecastPayload());
+  assert.equal((await fetchForecast(place)).current.temperature, 28);
+  const old = forecastPayload();
+  old.current.temperature_2m = 12;
+  finish(json(old)); // a transport that ignored abort
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await fetchForecast(place)).current.temperature, 28);
+});
+
+test('manual refresh bypasses a pending load and ignores its late cache write', async () => {
+  let finish!: (response: Response) => void;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    if (++calls === 1) return new Promise<Response>((resolve) => (finish = resolve));
+    return json(forecastPayload());
+  };
+  const previous = fetchForecast(place);
+  clearRequestCache();
+  assert.equal((await fetchForecast(place)).current.temperature, 28);
+  const old = forecastPayload();
+  old.current.temperature_2m = 12;
+  finish(json(old));
+  assert.equal((await previous).current.temperature, 12);
+  assert.equal((await fetchForecast(place)).current.temperature, 28);
+  assert.equal(calls, 2);
+});
+
+test('warning checks bypass the browser HTTP cache and a shared failure can retry immediately', async () => {
+  const calls: (RequestCache | undefined)[] = [];
+  globalThis.fetch = async (_target, init) => {
+    calls.push(init?.cache);
+    return calls.length === 2 ? json({ features: [] }) : json({}, 503);
+  };
+  const us = { ...place, countryCode: 'US' };
+  const failed = await Promise.allSettled([fetchAlerts(us), fetchAlerts(us)]);
+  assert.deepEqual(
+    failed.map((result) => result.status),
+    ['rejected', 'rejected'],
+  );
+  assert.equal((await fetchAlerts(us)).status, 'available');
+  await assert.rejects(fetchAlerts(place), WeatherDataError);
+  assert.deepEqual(calls, ['no-store', 'no-store', 'no-store']);
+});
+
+test('invalid HTTP 200 payloads are retried immediately and a valid retry is cached', async () => {
+  for (const [read, payload] of [
+    [() => fetchForecast(place), forecastPayload()],
+    [() => fetchAlerts({ ...place, countryCode: 'US' }), { features: [] }],
+    [() => fetchAirQuality(place), { current: { time: sec(), us_aqi: 19 } }],
+  ] as const) {
+    let calls = 0;
+    globalThis.fetch = async () => json(++calls === 1 ? {} : payload);
+    await assert.rejects(read(), WeatherDataError);
+    await read();
+    await read();
+    assert.equal(calls, 2);
+  }
+});

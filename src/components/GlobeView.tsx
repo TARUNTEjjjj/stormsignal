@@ -6,6 +6,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
+  type ReactNode,
 } from 'react';
 import {
   ChevronDown,
@@ -82,6 +83,8 @@ import {
 } from '../globe';
 import {
   MAX_LATITUDE,
+  MIN_DISTANCE,
+  FOV,
   OUTLINE_RADIUS,
   createGlobe,
   loadThree,
@@ -95,6 +98,8 @@ import {
 } from '../globe-scene';
 import type { Place, WeatherAlert } from '../types';
 import './GlobeView.css';
+import { BUILDING_ZOOM, landCamera, type LandCamera } from '../land';
+import LandView from './LandView';
 
 interface Props {
   place: Place;
@@ -255,6 +260,8 @@ export interface GlobeCardProps {
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onRotate?: (key: (typeof ROTATE_BUTTONS)[number]['key']) => void;
   onZoom?: (factor: number) => void;
+  land?: ReactNode;
+  onBuildings?: () => void;
   onReset?: () => void;
   onToggleDaily?: () => void;
   onTogglePause?: () => void;
@@ -292,6 +299,8 @@ export function GlobeCard({
   onKeyDown,
   onRotate,
   onZoom,
+  land,
+  onBuildings,
   onReset,
   onToggleDaily,
   onTogglePause,
@@ -360,8 +369,13 @@ export function GlobeCard({
           {imagery.text}
         </span>
       )}
+      {ready && onBuildings && (
+        <button type="button" className="globe-buildings" onClick={onBuildings}>
+          Explore 3D buildings
+        </button>
+      )}
       <a href="#satellite" className="globe-ground-link">
-        <ZoomIn size={12} aria-hidden="true" /> Zoom to ground detail ↗
+        <ZoomIn size={12} aria-hidden="true" /> Satellite timeline ↗
       </a>
     </div>
   );
@@ -378,7 +392,8 @@ export function GlobeCard({
         className={`globe-view is-${status}${closer ? ' is-closer' : ''}`}
         aria-labelledby={headingId}
       >
-        <div className="globe-frame">
+        {land}
+        <div className="globe-frame" hidden={!!land}>
           {status === 'unsupported' ? (
             <div className="globe-compact">
               <span className="globe-orb" aria-hidden="true" />
@@ -617,7 +632,7 @@ export function GlobeCard({
             </>
           )}
         </div>
-        <div className="globe-notes">
+        <div className="globe-notes" hidden={!!land}>
           {draws && (
             <ul className="globe-legend" aria-label="Globe key">
               <li>
@@ -755,7 +770,8 @@ export default function GlobeView({
   const [announcement, setAnnouncement] = useState('');
   const [wheelHint, setWheelHint] = useState(false);
   const [closer, setCloser] = useState(false);
-  const animate = !reducedMotion && !paused;
+  const [land, setLand] = useState<LandCamera | null>(null);
+  const animate = !reducedMotion && !paused && !land;
   const announce = useCallback(
     (text: string) => setAnnouncement((shown) => (shown === text ? `${text} ` : text)),
     [],
@@ -777,6 +793,14 @@ export default function GlobeView({
   const focusAfter = useRef<FocusTarget | null>(null);
   /** Whether the user has turned the view since the place was chosen (selectsCentre). */
   const turned = useRef(false);
+  const selected = useRef(place);
+  selected.current = place;
+  const enterLand = useCallback(() => {
+    const centre = turned.current ? globe.current?.centre() : selected.current;
+    if (!centre || !stage.current) return;
+    setRotating(false);
+    setLand(landCamera(centre, stage.current.clientHeight, MIN_DISTANCE, FOV));
+  }, []);
 
   useEffect(() => {
     engine.images.hold();
@@ -803,6 +827,7 @@ export default function GlobeView({
         announce(`Selected ${picked.name}.`);
       },
       zoomed: setCloser,
+      ground: enterLand,
       wheel: () => {
         setWheelHint(true);
         window.clearTimeout(timers.current.hint);
@@ -838,14 +863,14 @@ export default function GlobeView({
       window.clearTimeout(pending.centre);
       globe.current = null;
     };
-  }, [attempt, announce, clock, engine]);
+  }, [attempt, announce, clock, engine, enterLand]);
 
   useEffect(() => {
     const target = focusNow(focusAfter.current, status);
     if (!target) return;
     focusAfter.current = null;
     (target === 'restart' ? restartButton.current : stage.current)?.focus();
-  }, [status]);
+  }, [status, land]);
 
   // Each effect below waits for `built`, so it acts once per scene, after the scene exists, and
   // reads the latest props through refs where only some of them should start it again.
@@ -953,15 +978,13 @@ export default function GlobeView({
   const zoom = (factor: number) => {
     const result = globe.current?.zoom(factor);
     stopRotating();
+    if (result === 'closest') {
+      enterLand();
+      return;
+    }
     if (result)
       announce(
-        result === 'closest'
-          ? 'Closest view.'
-          : result === 'furthest'
-            ? 'Furthest view.'
-            : result === 'in'
-              ? 'Zoomed in.'
-              : 'Zoomed out.',
+        result === 'furthest' ? 'Furthest view.' : result === 'in' ? 'Zoomed in.' : 'Zoomed out.',
       );
   };
   const reset = () => {
@@ -1039,6 +1062,28 @@ export default function GlobeView({
       onRotate={(key) => {
         const action = globeKey(key);
         if (action?.kind === 'rotate') turn(action);
+      }}
+      land={
+        land && (
+          <LandView
+            camera={land}
+            place={place}
+            motion={!reducedMotion && !paused}
+            outlines={outlines}
+            outlineKey={outlineKey}
+            count={alerts.length}
+            onSelect={onSelect}
+            onBack={() => {
+              focusAfter.current = status === 'ready' ? 'surface' : 'restart';
+              reset();
+              setLand(null);
+            }}
+          />
+        )
+      }
+      onBuildings={() => {
+        stopRotating();
+        setLand({ centre: place, zoom: BUILDING_ZOOM });
       }}
       onZoom={zoom}
       onReset={reset}

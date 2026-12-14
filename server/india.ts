@@ -3,8 +3,9 @@ import {
   activeCapRecords,
   capAreaText,
   newestFirst,
-  parseCap,
-  parseRss,
+  readCap,
+  rssFeed,
+  validateCap,
   upcomingCapNote,
   upcomingCapRecords,
   type CapDocument,
@@ -129,7 +130,7 @@ export async function fetchIndiaAlerts(
     Math.min(Math.max(options.deadlineMs ?? DEADLINE_MS, 1), DEADLINE_MS),
   );
   // Each read settles at this check's deadline, even if the request ignores its signal.
-  const read = async (url: string) => {
+  const read = async (url: string, validate: typeof validateCap) => {
     controller.signal.throwIfAborted();
     let remove = () => {};
     try {
@@ -139,7 +140,7 @@ export async function fetchIndiaAlerts(
         remove = () => controller.signal.removeEventListener('abort', stop);
       });
       return await Promise.race([
-        get(url, { maxBytes: 256_000, ttlMs: LIVE_TTL_MS, signal: controller.signal }),
+        get(url, { maxBytes: 256_000, ttlMs: LIVE_TTL_MS, signal: controller.signal, validate }),
         interrupted,
       ]);
     } finally {
@@ -147,8 +148,8 @@ export async function fetchIndiaAlerts(
     }
   };
   try {
-    const received = await read(region.url);
-    const feed = parseRss(received.text);
+    const received = await read(region.url, rssFeed.validate);
+    const feed = rssFeed.read(received);
     if (feed.updatedAt !== null && feed.updatedAt > now + 300_000)
       throw new Error(
         `The ${region.name} SACHET feed has an invalid future publication time. Current regional warning coverage cannot be confirmed. Check SACHET and IMD directly.`,
@@ -166,8 +167,8 @@ export async function fetchIndiaAlerts(
     const readDetail = async (raw: string) => {
       try {
         const url = detailUrl(raw);
-        const response = await read(url);
-        const document = parseCap(response.text, now);
+        const response = await read(url, validateCap);
+        const document = readCap(response, now);
         documents.push(document);
         urls.set(`${document.sender}\u0000${document.identifier}\u0000${document.sent}`, url);
         if (

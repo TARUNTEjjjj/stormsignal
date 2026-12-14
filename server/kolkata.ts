@@ -1,6 +1,12 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import type { AlertResult, Place, WeatherAlert } from '../src/types.ts';
-import { LIVE_TTL_MS, requestText, type TextOptions, type TextResult } from './http.ts';
+import {
+  LIVE_TTL_MS,
+  requestText,
+  sourceDocument,
+  type TextOptions,
+  type TextResult,
+} from './http.ts';
 
 // Public RSS endpoint documented by IMD's API list. The authenticated JSON API is not used.
 const FEED = 'https://mausam.imd.gov.in/imd_latest/contents/dist_nowcast_rss.php';
@@ -92,7 +98,7 @@ function timestamp(value: unknown): number {
   return valueMs;
 }
 
-function parseFeed(raw: string, now: number) {
+const districtFeed = sourceDocument((raw) => {
   if (new TextEncoder().encode(raw).byteLength > MAX_BYTES)
     throw new Error('IMD district feed exceeds its size limit.');
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(raw))
@@ -106,7 +112,7 @@ function parseFeed(raw: string, now: number) {
   const all = value === undefined ? [] : Array.isArray(value) ? value : [value];
   if (all.length > MAX_ENTRIES) throw new Error('IMD district feed has too many entries.');
   const records: Bulletin[] = [];
-  let latest: number | null = null;
+  const otherTimes: number[] = [];
   let invalidOtherTimes = 0,
     unnamed = 0;
   for (const value of all) {
@@ -124,14 +130,15 @@ function parseFeed(raw: string, now: number) {
     let sent: number;
     try {
       sent = timestamp(item.sent);
-      if (sent > now + 300_000) throw new Error('IMD district publication time is in the future.');
     } catch (error) {
       if (district === 'kolkata') throw error;
       invalidOtherTimes++;
       continue;
     }
-    latest = Math.max(latest ?? 0, sent);
-    if (district !== 'kolkata') continue;
+    if (district !== 'kolkata') {
+      otherTimes.push(sent);
+      continue;
+    }
     if (clean(text(item.category, 100)) !== 'nowcast')
       throw new Error('Unrecognized Kolkata bulletin category.');
     const onset = timestamp(item.Onset),
@@ -155,7 +162,42 @@ function parseFeed(raw: string, now: number) {
   // With no Kolkata bulletin read, an unnamed entry cannot be told from Kolkata's own.
   if (unnamed && !records.length)
     throw new Error('IMD district feed entries name no district; Kolkata cannot be checked.');
-  return { records, latest, invalidOtherTimes, unnamed };
+  // Keep only the latest district issue, including when a newer issue has already expired.
+  // A prior issue must not reappear after its replacement is no longer current.
+  const newest = Math.max(0, ...records.map((item) => item.sent));
+  const unique = new Map<string, Bulletin>();
+  for (const item of records) {
+    if (item.sent !== newest) continue;
+    const previous = unique.get(item.id);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(item))
+      throw new Error('Kolkata feed contains conflicting latest bulletin content.');
+    unique.set(item.id, item);
+  }
+  if (unique.size > 1)
+    throw new Error('Kolkata feed contains conflicting latest bulletin identifiers.');
+  return {
+    records: [...unique.values()],
+    newest,
+    otherTimes: otherTimes.sort((a, b) => b - a),
+    invalidOtherTimes,
+    unnamed,
+  };
+});
+
+// Apply clock checks on every read, even while the immutable XML is fresh. A timestamp
+// from another district can move into the allowed skew window during those 45 seconds.
+function checkedFeed(source: TextResult, now: number) {
+  const feed = districtFeed.read(source);
+  const cutoff = now + 300_000;
+  if (feed.newest > cutoff) throw new Error('IMD district publication time is in the future.');
+  let future = 0;
+  while (future < feed.otherTimes.length && feed.otherTimes[future] > cutoff) future++;
+  return {
+    records: feed.records,
+    latest: Math.max(feed.newest, feed.otherTimes[future] ?? 0) || null,
+    invalidOtherTimes: feed.invalidOtherTimes + future,
+    unnamed: feed.unnamed,
+  };
 }
 
 export function createKolkataAlertAdapter(request: RequestText) {
@@ -163,26 +205,18 @@ export function createKolkataAlertAdapter(request: RequestText) {
     if (!supportsKolkata(place))
       throw new Error('Choose Kolkata in West Bengal for this district feed.');
     signal?.throwIfAborted();
-    const received = await request(FEED, { maxBytes: MAX_BYTES, ttlMs: LIVE_TTL_MS, signal });
+    const received = await request(FEED, {
+      maxBytes: MAX_BYTES,
+      ttlMs: LIVE_TTL_MS,
+      signal,
+      validate: (_text, source) => void checkedFeed(source, Date.now()),
+    });
     signal?.throwIfAborted();
     const now = Date.now();
-    const feed = parseFeed(received.text, now);
-    // Keep only the latest district issue, including when a newer issue has already expired.
-    // A prior issue must not reappear after its replacement is no longer current.
-    const newest = Math.max(0, ...feed.records.map((item) => item.sent));
-    const current = feed.records.filter((item) => item.sent === newest);
-    const unique = new Map<string, Bulletin>();
-    for (const item of current) {
-      const previous = unique.get(item.id);
-      if (previous && JSON.stringify(previous) !== JSON.stringify(item))
-        throw new Error('Kolkata feed contains conflicting latest bulletin content.');
-      unique.set(item.id, item);
-    }
-    if (unique.size > 1)
-      throw new Error('Kolkata feed contains conflicting latest bulletin identifiers.');
+    const feed = checkedFeed(received, now);
     // An issue time up to 5 minutes ahead of this server's clock is accepted above, because IMD's
     // clock can run ahead. That issue has already replaced the previous one, so it is current.
-    const alerts: WeatherAlert[] = [...unique.values()]
+    const alerts: WeatherAlert[] = feed.records
       .filter((item) => item.expires > now)
       // A source may publish an explicit withdrawal/no-warning update; never turn it into an alert.
       .filter((item) => !/^no (?:warning|weather)[.!]?$/i.test(item.description))

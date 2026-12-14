@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Flame, Globe2, RefreshCw, TriangleAlert, Waves, Wind } from 'lucide-react';
 import {
   fetchDisasters,
+  disasterCheckDue,
   nearbyDisasters,
   GDACS_RECENT_DAYS,
   GDACS_SOURCE,
@@ -27,14 +28,20 @@ export default function DisasterWatch({ place }: { place: Place }) {
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const [now, setNow] = useState(Date.now());
+  const lastCheck = useRef(0);
   useEffect(() => {
+    lastCheck.current = Date.now();
     const controller = new AbortController();
     let active = true;
     setLoading(true);
     setError('');
     fetchDisasters(controller.signal, revision > 0)
       .then((result) => {
-        if (active) setFeed(result);
+        if (active) {
+          // A remounted panel can start with a cached snapshot already part way through its TTL.
+          lastCheck.current = Math.min(lastCheck.current, result.fetchedAt);
+          setFeed(result);
+        }
       })
       .catch((e) => {
         if (active && !controller.signal.aborted)
@@ -49,20 +56,26 @@ export default function DisasterWatch({ place }: { place: Place }) {
     };
   }, [revision]);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    const refresh = setInterval(() => {
-      if (navigator.onLine && document.visibilityState === 'visible') setRevision((r) => r + 1);
-    }, 10 * 60_000);
     const resume = () => {
-      setNow(Date.now());
-      if (document.visibilityState === 'visible' && navigator.onLine) setRevision((r) => r + 1);
+      const time = Date.now();
+      setNow(time);
+      if (
+        document.visibilityState === 'visible' &&
+        navigator.onLine &&
+        disasterCheckDue(lastCheck.current, time)
+      ) {
+        lastCheck.current = time;
+        setRevision((r) => r + 1);
+      }
     };
+    const timer = setInterval(resume, 60_000);
     document.addEventListener('visibilitychange', resume);
+    window.addEventListener('pageshow', resume);
     window.addEventListener('online', resume);
     return () => {
       clearInterval(timer);
-      clearInterval(refresh);
       document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('pageshow', resume);
       window.removeEventListener('online', resume);
     };
   }, []);

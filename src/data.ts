@@ -21,10 +21,12 @@ const MAX_BYTES = 2_000_000;
 const MAX_CACHE_ENTRIES = 80;
 type RecordValue = Record<string, unknown>;
 /** `servedAt` is when the provider made the answer on its own clock, if it says (answeredAt). */
-type Received = { value: unknown; fetchedAt: number; servedAt: number | null };
+type Received = { value: unknown; fetchedAt: number; servedAt: number | null; validated?: boolean };
 // `expires` is on the device clock and `until` on the monotonic clock (performance.now()).
 type CacheEntry = Received & { expires: number; until: number };
 const cache = new Map<string, CacheEntry>();
+type Flight = { controller: AbortController; result: Promise<Received>; readers: number };
+const pending = new Map<string, Flight>();
 
 export class WeatherDataError extends Error {
   constructor(
@@ -39,6 +41,9 @@ export class WeatherDataError extends Error {
 /** Only cache successful responses in memory. Do not revive stale warnings offline. */
 export function clearRequestCache(): void {
   cache.clear();
+  // A deliberate refresh starts a new generation. Existing readers can still finish, but their
+  // response cannot replace the new generation's result even if it arrives later.
+  pending.clear();
 }
 
 function record(value: unknown): RecordValue {
@@ -164,10 +169,46 @@ function reusable(entry: CacheEntry, now: number): boolean {
   return entry.fetchedAt <= now && entry.expires > now && performance.now() < entry.until;
 }
 
+/** Only the provider-specific decoder can tell whether an HTTP 200 is usable. A rejected
+ * payload must not keep failing subsequent attempts for the full lifetime of a valid one. */
+function validated<T>(entry: Received, decoded: T): T {
+  entry.validated = true;
+  return decoded;
+}
+
 async function requestJson(target: string, ttl: number, signal?: AbortSignal): Promise<Received> {
   signal?.throwIfAborted();
   const existing = cache.get(target);
-  if (existing && reusable(existing, Date.now())) return existing;
+  if (existing?.validated && reusable(existing, Date.now())) return existing;
+  let flight = pending.get(target);
+  if (!flight || flight.controller.signal.aborted) {
+    const controller = new AbortController();
+    const result = downloadJson(target, ttl, controller.signal).finally(() => {
+      if (pending.get(target)?.controller === controller) pending.delete(target);
+    });
+    flight = { result, controller, readers: 0 };
+    pending.set(target, flight);
+  }
+  return readFlight(flight, signal);
+}
+
+/** Each caller may leave independently. A React effect cleanup and replacement can run in one
+ * turn, so give a replacement one microtask to take over before abandoning the download. */
+function readFlight(flight: Flight, signal?: AbortSignal): Promise<Received> {
+  flight.readers++;
+  let cancel: () => void;
+  return new Promise<Received>((resolve, reject) => {
+    cancel = () => reject(signal?.reason);
+    signal?.addEventListener('abort', cancel, { once: true });
+    flight.result.then(resolve, reject);
+    if (signal?.aborted) cancel();
+  }).finally(() => {
+    signal?.removeEventListener('abort', cancel);
+    if (--flight.readers === 0 && signal?.aborted) flight.controller.abort();
+  });
+}
+
+async function downloadJson(target: string, ttl: number, signal: AbortSignal): Promise<Received> {
   const controller = new AbortController();
   const onAbort = () => controller.abort(signal?.reason);
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -182,6 +223,9 @@ async function requestJson(target: string, ttl: number, signal?: AbortSignal): P
   try {
     const response = await fetch(target, {
       signal: controller.signal,
+      // A browser HTTP cache hit has no reliable retrieval timestamp. Only our short, timestamped
+      // in-memory entries may satisfy a warning check.
+      cache: target.startsWith('/api/alerts') || target.startsWith(NWS) ? 'no-store' : 'default',
       headers: { Accept: 'application/geo+json, application/json' },
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
@@ -205,23 +249,26 @@ async function requestJson(target: string, ttl: number, signal?: AbortSignal): P
       );
     }
     const value = await boundedJson(response);
+    controller.signal.throwIfAborted();
     if (record(value).error === true)
       throw new WeatherDataError(
         `The provider could not supply this data: ${str(record(value).reason, 200)}`,
       );
     const fetchedAt = Date.now(),
       servedAt = answeredAt(response.headers);
+    if (pending.get(target)?.controller.signal !== signal) return { value, fetchedAt, servedAt };
     // Bound the browser session cache; it contains only public weather data.
     for (const [key, entry] of cache) if (!reusable(entry, fetchedAt)) cache.delete(key);
     while (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!);
-    cache.set(target, {
+    const entry = {
       value,
       fetchedAt,
       servedAt,
       expires: fetchedAt + ttl,
       until: performance.now() + ttl,
-    });
-    return { value, fetchedAt, servedAt };
+    };
+    cache.set(target, entry);
+    return entry;
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
     if (timedOut)
@@ -247,10 +294,10 @@ export async function searchPlaces(query: string, signal?: AbortSignal): Promise
     signal,
   );
   const data = record(result.value);
-  if (data.results === undefined) return [];
+  if (data.results === undefined) return validated(result, []);
   if (!Array.isArray(data.results))
     throw new WeatherDataError('Location search returned an unexpected response.');
-  return data.results.slice(0, 8).flatMap((item) => {
+  const places = data.results.slice(0, 8).flatMap((item) => {
     const p = record(item),
       latitude = number(p.latitude),
       longitude = number(p.longitude),
@@ -276,6 +323,7 @@ export async function searchPlaces(query: string, signal?: AbortSignal): Promise
       },
     ];
   });
+  return validated(result, places);
 }
 
 const hourFields = {
@@ -383,14 +431,14 @@ async function forecastRequest(
         ];
       })
     : [];
-  return {
+  return validated(result, {
     fetchedAt: result.fetchedAt,
     timezone: timezone(data.timezone),
     current: makeHour(current, currentTime),
     hours,
     days,
     source: 'Open-Meteo · weather model estimates',
-  };
+  });
 }
 
 const models = [
@@ -433,7 +481,7 @@ export async function fetchModels(place: Place, signal?: AbortSignal): Promise<M
       });
       if (!hours.some((h) => h.temperature !== null))
         throw new WeatherDataError(`${model.name} has no values for this location.`);
-      return { ...model, hours, fetchedAt: result.fetchedAt };
+      return validated(result, { ...model, hours, fetchedAt: result.fetchedAt });
     }),
   );
   signal?.throwIfAborted();
@@ -461,14 +509,14 @@ export async function fetchAirQuality(place: Place, signal?: AbortSignal): Promi
     [current.us_aqi, current.pm2_5, current.pm10].every((x) => nonnegative(x) === null)
   )
     throw new WeatherDataError('Air-quality estimates are unavailable for this location.');
-  return {
+  return validated(result, {
     time,
     fetchedAt: result.fetchedAt,
     usAqi: nonnegative(current.us_aqi),
     pm25: nonnegative(current.pm2_5),
     pm10: nonnegative(current.pm10),
     source: 'CAMS via Open-Meteo · model estimate',
-  };
+  });
 }
 
 function officialLink(candidate: unknown, fallback: string): string {
@@ -656,7 +704,7 @@ export async function fetchAlerts(place: Place, signal?: AbortSignal): Promise<A
     Unknown: 4,
   };
   alerts.sort((a, b) => (order[a.severity] ?? 4) - (order[b.severity] ?? 4));
-  return {
+  return validated(result, {
     status: 'available',
     alerts,
     fetchedAt: result.fetchedAt,
@@ -669,7 +717,7 @@ export async function fetchAlerts(place: Place, signal?: AbortSignal): Promise<A
       ? 'Incomplete NWS point warning response: additional records or pages were not loaded. Check the official source for all current warnings.'
       : 'NWS point warnings in the United States and supported territories. An empty response is not a safety guarantee.',
     ...(served === null ? {} : { clockOffset: offset }),
-  };
+  });
 }
 
 function warningLink(candidate: unknown): string {
@@ -790,7 +838,7 @@ async function fetchInternationalAlerts(place: Place, signal?: AbortSignal): Pro
       };
     });
   }
-  return {
+  return validated(response, {
     status: result.status as AlertResult['status'],
     alerts: result.status === 'available' ? alerts : [],
     fetchedAt: fetchedAt + offset,
@@ -803,7 +851,7 @@ async function fetchInternationalAlerts(place: Place, signal?: AbortSignal): Pro
     feedUpdatedAt: feedUpdatedAt !== null && feedUpdatedAt <= now + 300000 ? feedUpdatedAt : null,
     ...(checks ? { checks } : {}),
     ...(served === null ? {} : { clockOffset: offset }),
-  };
+  });
 }
 
 export function weatherLabel(code: number | null | undefined): string {

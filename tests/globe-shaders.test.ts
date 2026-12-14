@@ -46,6 +46,7 @@ function fragment({
   dailyMix = 0,
   dailyShown = 0,
   hatchStep = 4,
+  detail = 0,
 }: {
   normal?: Vector;
   sun?: Vector;
@@ -56,6 +57,7 @@ function fragment({
   dailyMix?: number;
   dailyShown?: number;
   hatchStep?: number;
+  detail?: number;
 }) {
   const colour = earth.run({
     baseMap: base,
@@ -64,6 +66,7 @@ function fragment({
     dailyMix,
     dailyShown,
     hatchStep,
+    detail,
     sun,
     teal,
     violet,
@@ -103,6 +106,12 @@ test('the side of the globe that faces the sun is day, and the far side night', 
   assert.ok(luma(day) > 0.3, `day reads as day (luma ${luma(day).toFixed(3)})`);
   assert.ok(luma(night) <= luma(day) / 5, `night ${luma(night)} vs day ${luma(day)}`);
   assert.ok(luma(night) > 0, 'the land is still faintly there');
+  const detail = fragment({ sun: sunDirection(Date.parse('2026-11-18T21:30:00Z')), detail: 1 });
+  assert.ok(
+    luma(detail) > luma(night) * 2 && luma(detail) < luma(day),
+    'night brightens on approach',
+  );
+  assert.ok(near(fragment({ detail: 1 }), fragment({})), 'sunlit terrain keeps its exposure');
   // The terminator: lit just above the horizon, dark well below it.
   const sideways = latLonToVector(13.0827, 80.2707 + 95);
   const below = fragment({ sun: sideways });

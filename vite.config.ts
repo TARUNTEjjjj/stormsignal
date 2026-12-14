@@ -124,9 +124,8 @@ export default defineConfig({
     target: 'es2022',
     manifest: true,
     license: { fileName: 'third-party-licenses.md' },
-    // three.js's core chunk (about 545 kB, 135 kB gzipped) loads on demand, once the globe has
-    // found WebGL 2. The raised warning limit is for it alone: scripts/verify-build.mjs holds every
-    // other chunk to Vite's default of 500 kB.
-    chunkSizeWarningLimit: 600,
+    // Separate budgets for the optional Three.js globe and street renderer. verify-build
+    // still enforces 500 kB on other code and keeps both out of the offline shell.
+    chunkSizeWarningLimit: 1150,
   },
 });

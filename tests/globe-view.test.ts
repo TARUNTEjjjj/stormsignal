@@ -84,7 +84,7 @@ try {
     ...common,
     entryPoints: [source('components/GlobeView.tsx')],
     outfile: join(temporary, 'globe.mjs'),
-    external: ['three', 'three/*'],
+    external: ['three', 'three/*', '../land-map'],
     plugins: [react],
   });
   App = (await import(pathToFileURL(join(temporary, 'app.mjs')).href)).default;
@@ -341,6 +341,7 @@ test('three.js reaches the dashboard only on demand, after the globe has found W
     ({ metafile } = await build({
       ...common,
       platform: 'browser',
+      external: ['maplibre-gl/*?url'],
       entryPoints: [source('App.tsx')],
       outdir: output,
       splitting: true,

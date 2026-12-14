@@ -100,6 +100,25 @@ test('direct IMD RSS read is bounded, caches as briefly as other live feeds, and
   assert.match(result.coverage, /not an all-clear/);
 });
 
+test('reusing one parsed IMD document still reevaluates expiry and publication skew', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const other = now + 310_000;
+  const source = Object.freeze({
+    text: rss(item({ Expires: ist(now + 5_000) }) + observed('Jajapur', 2, { sent: other })),
+    fetchedAt: now,
+  });
+  const read = createKolkataAlertAdapter(async () => source);
+  const current = await read(place);
+  assert.equal(current.alerts.length, 1);
+  assert.match(current.coverage, /unrelated bulletin timestamps were invalid/);
+  t.mock.timers.tick(15_000);
+  const later = await read(place);
+  assert.equal(later.fetchedAt, current.fetchedAt);
+  assert.equal(later.alerts.length, 0);
+  assert.equal(later.feedUpdatedAt, Math.floor(other / 1000) * 1000);
+  assert.doesNotMatch(later.coverage, /unrelated bulletin timestamps were invalid/);
+});
+
 test('actual public-feed RSS shape without Kolkata remains explicitly unmatched', async () => {
   // Fields and timezone spelling from the public Jajapur item observed 1 November 2026.
   const actualShape = `<item xmlns:dc='ns:1'><title>JAJAPUR</title><guid>a2eb9cff196c440bc37444c2aaaebb90</guid><link>https://mausam.imd.gov.in/imd_latest/contents/districtwisewarnings.php</link><sent>2026-10-31T17:36:52+5:30</sent><sender>nowcastnwfc@gmail.com</sender><pubDate>Sat, 31 Oct 2026 17:36:52 </pubDate><SenderName>nowcastnwfc@gmail.com</SenderName><Onset>2026-10-31T16:47:00+5:30</Onset><Expires>2026-10-31T19:47:00+5:30</Expires><description><![CDATA[Moderate rain: 5-15 mm/hr ,\nModerate Thunderstorms with maximum surface wind speed between 41 - 61 kmph (In gusts) ,]]></description><category>NOWCAST</category></item>`;

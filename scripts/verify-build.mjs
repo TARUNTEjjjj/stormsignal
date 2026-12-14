@@ -170,11 +170,19 @@ const installed = JSON.parse(
 assert.ok(Array.isArray(installed), 'sw.js lists the files it installs');
 for (const key of [...globeCode, ...onDemand])
   assert.ok(!installed.includes(`/${manifest[key].file}`), `sw.js installs ${manifest[key].file}`);
-// vite.config.ts raises the chunk-size warning for three.js's chunk; every other chunk keeps
-// Vite's default limit of 500 kB.
+// Only an explicit street-level request may fetch MapLibre and its tile worker.
+const land = 'src/land-map.ts';
+assert.ok(manifest[land]?.isDynamicEntry && !essential.has(land) && !globeCode.includes(land));
+assert.ok(gzipSync(await code(land)).length < 330_000, 'Street renderer compressed budget');
+const tileWorker = manifest[land].assets.find((asset) => /maplibre-gl-worker-.*\.mjs$/.test(asset));
+assert.ok(tileWorker && !installed.includes('/' + tileWorker));
+assert.ok((await stat('dist/' + tileWorker)).size < 560_000);
+const moduleResponse = await check('/' + tileWorker);
+assert.equal(moduleResponse.status, 200);
+assert.match(moduleResponse.headers.get('Content-Type'), /javascript/);
 for (const [key, chunk] of Object.entries(manifest)) {
   if (!chunk.file.endsWith('.js')) continue;
-  const limit = threeChunks.includes(key) ? 600_000 : 500_000;
+  const limit = key === land ? 1_150_000 : threeChunks.includes(key) ? 600_000 : 500_000;
   const { size } = await stat(`dist/${chunk.file}`);
   assert.ok(size <= limit, `${chunk.file} is ${size} bytes, over ${limit}`);
 }

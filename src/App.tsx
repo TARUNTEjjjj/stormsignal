@@ -55,7 +55,8 @@ import {
   networkPolicy,
   alertCheckIsRecent,
   alertToggleDisabled,
-  startClock,
+  restrictedMode,
+  startDashboardClock,
   unexpiredAlerts,
   type ConnectionMode,
 } from './connectivity';
@@ -409,19 +410,6 @@ export default function App() {
       return [];
     }
   });
-  useEffect(() => {
-    // Another window saved, removed or cleared places: list what is stored, not this copy.
-    const sync = (event: StorageEvent) => {
-      if (event.key !== null && event.key !== 'stormsignal:places') return;
-      try {
-        setSaved(readPlaces(localStorage.getItem('stormsignal:places')));
-      } catch {
-        // Storage is blocked: keep the list this window already shows.
-      }
-    };
-    window.addEventListener('storage', sync);
-    return () => window.removeEventListener('storage', sync);
-  }, []);
   // The status message stays until it is dismissed or replaced: a timer could remove it before
   // it is read, and its Dismiss button comes last in the Tab order.
   const [toast, setToast] = useState('');
@@ -448,6 +436,37 @@ export default function App() {
   const locationRequest = useRef(0);
   const [now, setNow] = useState(Date.now());
   const [notifications, setNotifications] = useState(false);
+  useEffect(() => {
+    // Re-read current storage, since other tabs may have changed it again before delivery.
+    const sync = (key: string | null) => {
+      try {
+        if (key === null || key === 'stormsignal:places')
+          setSaved(readPlaces(localStorage.getItem('stormsignal:places')));
+        if (key !== null && key !== CONNECTION_KEY) return;
+        const mode = restrictedMode(connectionMode, localStorage.getItem(CONNECTION_KEY));
+        if (mode === connectionMode) return;
+        setConnectionMode(mode);
+        setQuery('');
+        setNotifications(false);
+        setToast(
+          `Another tab selected ${mode === 'offline' ? 'Offline only' : 'Data saver'}.` +
+            (notifications ? ' Page alerts turned off.' : ''),
+        );
+      } catch {
+        // Storage is blocked: keep this window's settings.
+      }
+    };
+    const changed = (event: StorageEvent) => sync(event.key);
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) sync(null);
+    };
+    window.addEventListener('storage', changed);
+    window.addEventListener('pageshow', restored);
+    return () => {
+      window.removeEventListener('storage', changed);
+      window.removeEventListener('pageshow', restored);
+    };
+  }, [connectionMode, notifications]);
   const [offlineStatus, setOfflineStatus] = useState('Checking offline availability');
   useEffect(() => {
     // Only the updater's own reload reopens this place; any other reload opens the default.
@@ -539,6 +558,10 @@ export default function App() {
         ?.querySelector(`#city-option-${searchIndex}`)
         ?.scrollIntoView({ block: 'nearest' });
   }, [searchIndex]);
+  useEffect(() => {
+    // A reconnect must recheck the network, including after a brief offline interval.
+    if (!policy.essentials) clearRequestCache();
+  }, [policy.essentials]);
   const forecast = useResource<Forecast>(
     place,
     revision,
@@ -580,39 +603,16 @@ export default function App() {
       setMobileNav((open) => drawerAfterResize(open, isNarrow));
     };
     window.addEventListener('resize', resize);
-    const update = () => {
-      setOnline(navigator.onLine);
-      setNow(Date.now());
-    };
-    const resume = () => {
-      if (document.visibilityState === 'visible') {
-        setNow(Date.now());
-        if (navigator.onLine && connectionMode === 'full') {
-          setAlertRevision((v) => v + 1);
-          setRevision((v) => v + 1);
-        }
-      }
-    };
-    document.addEventListener('visibilitychange', resume);
-    window.addEventListener('online', update);
-    window.addEventListener('offline', update);
-    const stopClock = startClock(setNow, () => {
-      if (connectionMode === 'full' && navigator.onLine && document.visibilityState === 'visible')
-        setAlertRevision((v) => v + 1);
-    });
-    const refresh = setInterval(() => {
-      if (connectionMode === 'full' && navigator.onLine && document.visibilityState === 'visible')
-        setRevision((v) => v + 1);
-    }, 15 * 60000);
-    return () => {
-      window.removeEventListener('resize', resize);
-      document.removeEventListener('visibilitychange', resume);
-      window.removeEventListener('online', update);
-      window.removeEventListener('offline', update);
-      stopClock();
-      clearInterval(refresh);
-    };
-  }, [connectionMode]);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  useEffect(
+    () =>
+      startDashboardClock(policy.polling, setNow, setOnline, (scope) => {
+        if (scope === 'all') setRevision((v) => v + 1);
+        else setAlertRevision((v) => v + 1);
+      }),
+    [connectionMode, online],
+  );
   useEffect(() => {
     setSearchIndex(-1);
     setSearchError('');
@@ -703,6 +703,8 @@ export default function App() {
   function changeConnectionMode(mode: ConnectionMode) {
     // Choosing the mode already in use leaves page alerts on. A real change ends them, and says so.
     const alertsEnd = modeChoiceEndsPageAlerts(connectionMode, mode, notifications);
+    // The loader remains enabled across this switch. A long Data saver session may have old data.
+    if (connectionMode === 'lite' && mode === 'full') setAlertRevision((v) => v + 1);
     setConnectionMode(mode);
     setQuery('');
     if (alertsEnd) setNotifications(false);

@@ -7,6 +7,13 @@ export function readConnectionMode(value: string | null): ConnectionMode {
   return value === 'full' || value === 'offline' ? value : 'lite';
 }
 
+/** Other tabs can reduce traffic, but only a deliberate choice in this tab may increase it.
+ * In particular, an offline page must never resume sharing its selected point on a storage event. */
+export function restrictedMode(current: ConnectionMode, stored: string | null): ConnectionMode {
+  const next = readConnectionMode(stored);
+  return current === 'offline' || next === 'full' ? current : next;
+}
+
 /** Fail closed when offline. The browser's online signal is not proof of reachability. */
 export function networkPolicy(mode: ConnectionMode, online: boolean) {
   const essentials = online && (mode === 'lite' || mode === 'full');
@@ -34,6 +41,74 @@ export function startClock(
     poll();
   }, period);
   return () => clearInterval(timer);
+}
+
+/** The initial load and a reconnect are handled by the resource effects. After that a single
+ * cadence drives both checks: a weather revision also loads warnings. Stagger the first poll
+ * across five seconds so a large group opening the page together does not stay in lockstep. */
+export function startDashboardClock(
+  polling: boolean,
+  tick: (now: number) => void,
+  connection: (online: boolean) => void,
+  refresh: (scope: 'warnings' | 'all') => void,
+): () => void {
+  const visible = () => document.visibilityState === 'visible';
+  let last = Date.now();
+  let count = 0;
+  const poll = () => {
+    if (!polling || !navigator.onLine || !visible()) return;
+    last = Date.now();
+    refresh(++count % 15 === 0 ? 'all' : 'warnings');
+  };
+  const start = () => {
+    if (!polling) return startClock(tick, poll);
+    tick(Date.now());
+    let stop: (() => void) | undefined;
+    const first = setTimeout(
+      () => {
+        stop = startClock(tick, poll);
+        poll();
+      },
+      55_000 + Math.floor(Math.random() * 5_000),
+    );
+    return () => {
+      clearTimeout(first);
+      stop?.();
+    };
+  };
+  let stop = start();
+  const update = () => {
+    // React enables the loaders on reconnection. Wait for a background tab to be shown first.
+    if (!navigator.onLine || visible()) connection(navigator.onLine);
+    tick(Date.now());
+  };
+  const resume = () => {
+    if (!visible()) return;
+    update();
+    if (!polling || !navigator.onLine) return;
+    const now = Date.now();
+    // A quick tab switch, or pageshow followed by visibilitychange, must not cancel a check.
+    if (now >= last && now - last < 30_000) return;
+    last = now;
+    count = 0;
+    stop();
+    stop = start();
+    refresh('all');
+  };
+  const restored = (event: PageTransitionEvent) => {
+    if (event.persisted) resume();
+  };
+  document.addEventListener('visibilitychange', resume);
+  window.addEventListener('pageshow', restored);
+  window.addEventListener('online', update);
+  window.addEventListener('offline', update);
+  return () => {
+    stop();
+    document.removeEventListener('visibilitychange', resume);
+    window.removeEventListener('pageshow', restored);
+    window.removeEventListener('online', update);
+    window.removeEventListener('offline', update);
+  };
 }
 
 export function alertCheckIsRecent(fetchedAt: number | undefined, now: number, online: boolean) {

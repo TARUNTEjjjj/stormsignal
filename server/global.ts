@@ -5,7 +5,8 @@ import {
   CAP_MESSAGE_KEY,
   capReferenceKey,
   capReferencesInForce,
-  parseCap,
+  readCap,
+  validateCap,
   upcomingCapNote,
   upcomingCapRecords,
   type CapArea,
@@ -13,7 +14,13 @@ import {
   type CapInfo,
   type CapWeatherAlert,
 } from './cap.ts';
-import { LIVE_TTL_MS, requestText, type TextOptions, type TextResult } from './http.ts';
+import {
+  LIVE_TTL_MS,
+  requestText,
+  sourceDocument,
+  type TextOptions,
+  type TextResult,
+} from './http.ts';
 
 const ORIGIN = 'https://severeweather.wmo.int';
 const SOURCES = `${ORIGIN}/json/sources.json`;
@@ -37,45 +44,44 @@ const record = (value: unknown): RecordValue =>
 const text = (value: unknown, max = 1000) => (typeof value === 'string' ? value.slice(0, max) : '');
 const clean = (value: string) => value.replace(/\s+/g, ' ').trim().toLocaleLowerCase('en');
 
-/** The registry's source entries; a body that is not the registry throws. */
-function registryList(raw: string): unknown[] {
+/** Index the approved sources once per registry read. Never reuse a country-specific answer. */
+const registrySources = sourceDocument((raw) => {
   const list = record(JSON.parse(raw)).sources;
   if (!Array.isArray(list) || list.length > 1000)
     throw Error('The official warning source registry is unavailable.');
-  return list;
-}
-
-function sourcesFor(raw: string, country: string): Source[] {
-  return registryList(raw).flatMap((item) => {
+  const countries = new Map<string, Source[]>();
+  for (const item of list) {
     const source = record(record(item).source);
+    const country = text(source.authorityCountry).toUpperCase();
     if (
-      text(source.authorityCountry).toUpperCase() !== country ||
+      !/^[A-Z]{2}$/.test(country) ||
       source.sourceIsOfficial !== true ||
       source.capAlertFeedStatus !== 'operating'
     )
-      return [];
+      continue;
     const id = text(source.sourceId, 100),
       member = text(source.memID, 10);
-    if (!/^[a-z0-9_-]+$/.test(id) || !/^\d{1,4}$/.test(member)) return [];
+    if (!/^[a-z0-9_-]+$/.test(id) || !/^\d{1,4}$/.test(member)) continue;
     const languages = Array.isArray(source.byLanguage) ? source.byLanguage.map(record) : [];
     const preferred = languages.find((entry) => text(entry.code).startsWith('en')) ?? languages[0];
-    return [
-      {
-        id,
-        member,
-        name: text(preferred?.name) || text(source.countryName),
-        // SWIC's BMKG registry combines Indonesian and English feeds under its Indonesian ID.
-        // Keep this an explicit issuer alias, never infer trust from an arbitrary similar prefix.
-        englishId:
-          country === 'ID' &&
-          id === 'id-inatews-id' &&
-          languages.some((entry) => text(entry.code) === 'en')
-            ? 'id-inatews-en'
-            : undefined,
-      },
-    ];
-  });
-}
+    const sources = countries.get(country) ?? [];
+    sources.push({
+      id,
+      member,
+      name: text(preferred?.name) || text(source.countryName),
+      // SWIC's BMKG registry combines Indonesian and English feeds under its Indonesian ID.
+      // Keep this an explicit issuer alias, never infer trust from an arbitrary similar prefix.
+      englishId:
+        country === 'ID' &&
+        id === 'id-inatews-id' &&
+        languages.some((entry) => text(entry.code) === 'en')
+          ? 'id-inatews-en'
+          : undefined,
+    });
+    countries.set(country, sources);
+  }
+  return countries;
+});
 
 /** Fixed-origin WFS read; coordinates are validated before interpolation. No arbitrary URL proxy. */
 export function globalPointUrl(place: Pick<Place, 'latitude' | 'longitude'>): string {
@@ -110,10 +116,7 @@ export function globalPointUrl(place: Pick<Place, 'latitude' | 'longitude'>): st
 }
 
 /** Documents past the bound, and index entries past those read, are counted for disclosure. */
-function candidatesFor(
-  raw: string,
-  sources: Source[],
-): { candidates: Candidate[]; unchecked: number; unread: boolean } {
+const pointIndex = sourceDocument((raw) => {
   const data = record(JSON.parse(raw));
   if (
     data.type !== 'FeatureCollection' ||
@@ -121,13 +124,29 @@ function candidatesFor(
     data.features.length > MAX_FEATURES + 1
   )
     throw Error('The global warning query is unavailable.');
+  // Keep only the bounded fields we consume, never entire provider feature trees.
+  return data.features.map((feature) => {
+    const p = record(record(feature).properties);
+    return {
+      capurl: text(p.capurl, 300),
+      mem: text(p.mem),
+      rlink: text(p.rlink, 300),
+      areadesc: text(p.areadesc, 8000),
+      gc: text(p.gc, 1000),
+    };
+  });
+});
+
+function candidatesFor(
+  features: ReturnType<typeof pointIndex.read>,
+  sources: Source[],
+): { candidates: Candidate[]; unchecked: number; unread: boolean } {
   const candidates = new Map<string, Candidate>();
-  for (const feature of data.features.slice(0, MAX_FEATURES)) {
-    const p = record(record(feature).properties),
-      path = text(p.capurl, 300);
+  for (const p of features.slice(0, MAX_FEATURES)) {
+    const path = p.capurl;
     if (!CAP_PATH.test(path)) continue;
     const source = sources.find(
-      (source) => path.startsWith(`${source.id}/`) && source.member === text(p.mem),
+      (source) => path.startsWith(`${source.id}/`) && source.member === p.mem,
     );
     if (!source) continue;
     let candidate = candidates.get(path);
@@ -141,7 +160,7 @@ function candidatesFor(
       };
       candidates.set(path, candidate);
     }
-    const related = text(p.rlink, 300);
+    const related = p.rlink;
     if (
       source.englishId &&
       CAP_PATH.test(related) &&
@@ -150,7 +169,7 @@ function candidatesFor(
         path.slice(path.indexOf('/'), path.lastIndexOf('/'))
     )
       candidate.englishPath = related;
-    const area = clean(text(p.areadesc, 8000));
+    const area = clean(p.areadesc);
     // SWIC gives each area row of a multi-area information block all of that block's area names,
     // joined with "; ". The rows of one block repeat the same list, which is kept once.
     const names = area
@@ -159,14 +178,13 @@ function candidatesFor(
       .filter(Boolean);
     if (names.length > 1 && !candidate.areas.has(area)) candidate.areaLists.push(names);
     if (area) candidate.areas.add(area);
-    for (const code of text(p.gc, 1000).split(/[;,]/))
-      if (code.trim()) candidate.geocodes.add(code.trim());
+    for (const code of p.gc.split(/[;,]/)) if (code.trim()) candidate.geocodes.add(code.trim());
   }
   const all = [...candidates.values()];
   return {
     candidates: all.slice(0, MAX_DOCUMENTS),
     unchecked: Math.max(0, all.length - MAX_DOCUMENTS),
-    unread: data.features.length > MAX_FEATURES,
+    unread: features.length > MAX_FEATURES,
   };
 }
 
@@ -460,9 +478,9 @@ export function createGlobalAlertAdapter(
         ttlMs: 6 * 60 * 60_000,
         maxBytes: 500_000,
         // Otherwise one error page sent with HTTP 200 would fail every check for six hours.
-        validate: (raw) => void registryList(raw),
+        validate: registrySources.validate,
       });
-      const sources = sourcesFor(registry.text, code);
+      const sources = registrySources.read(registry).get(code) ?? [];
       const base = {
         source: sources.some((source) => source.id === 'ph-pagasa-en')
           ? 'PAGASA via WMO SWIC'
@@ -484,8 +502,13 @@ export function createGlobalAlertAdapter(
           coverage:
             'No operating official CAP source for this country is listed in the connected WMO registry. Check the official authority. Missing warnings never mean safe conditions.',
         };
-      const query = await read(queryUrl, { ...options, ttlMs: LIVE_TTL_MS, maxBytes: 250_000 });
-      const { candidates, unchecked, unread } = candidatesFor(query.text, sources);
+      const query = await read(queryUrl, {
+        ...options,
+        ttlMs: LIVE_TTL_MS,
+        maxBytes: 250_000,
+        validate: pointIndex.validate,
+      });
+      const { candidates, unchecked, unread } = candidatesFor(pointIndex.read(query), sources);
       const loaded: { document: CapDocument; candidate: Candidate; fetchedAt: number }[] = [];
       let failed = 0,
         next = 0;
@@ -500,9 +523,10 @@ export function createGlobalAlertAdapter(
                 ...options,
                 ttlMs: LIVE_TTL_MS,
                 maxBytes: 256_000,
+                validate: validateCap,
               });
               loaded.push({
-                document: parseCap(result.text),
+                document: readCap(result),
                 candidate,
                 fetchedAt: result.fetchedAt,
               });
@@ -573,10 +597,11 @@ export function createGlobalAlertAdapter(
               signal: optional.signal,
               ttlMs: LIVE_TTL_MS,
               maxBytes: 256_000,
+              validate: validateCap,
             }),
             interrupted,
           ]);
-          const translated = equivalentEnglish(document, parseCap(result.text));
+          const translated = equivalentEnglish(document, readCap(result));
           // An area that the index matches only by its original-language name is not matched
           // under a translated one. The copy is used only when it applies at this point through
           // the same areas as the original; otherwise the original warning stays.

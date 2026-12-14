@@ -36,6 +36,7 @@ export const earthFragment = /* glsl */ `
   uniform float dailyMix;
   uniform float dailyShown;
   uniform float hatchStep;
+  uniform float detail;
   uniform vec3 sun;
   uniform vec3 teal;
   uniform vec3 violet;
@@ -76,6 +77,8 @@ export const earthFragment = /* glsl */ `
     float light = dot(n, sun);
     vec3 colour = shade(surface, light, violet);
     float day = smoothstep(${SHADING.dusk.toFixed(4)}, ${SHADING.dawn.toFixed(4)}, light);
+    // Keep the terminator, increasing exposure only on the shaded side as the lens moves in.
+    colour = mix(colour, surface * vec3(0.45, 0.53, 0.68), detail * (1.0 - day));
     float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
     colour += mix(teal, violet, rim) * rim * (0.1 + 0.32 * day);
     gl_FragColor = vec4(colour, 1.0);

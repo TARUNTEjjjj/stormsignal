@@ -8,12 +8,41 @@ export interface TextOptions {
    * the shared cache, so the next read asks the provider again instead of reusing it until its TTL
    * passes. A read is shared by every caller of its URL, so they all pass the same check.
    */
-  validate?: (text: string) => void;
+  validate?: (text: string, source: TextResult) => void;
 }
 export interface TextResult {
-  text: string;
-  fetchedAt: number;
-  etag?: string;
+  readonly text: string;
+  readonly fetchedAt: number;
+  readonly etag?: string;
+}
+/**
+ * Parse public feed data once per immutable HTTP result, including the cache-fill check.
+ * Readers must still apply their own location, clock and validity rules. Neither a point's
+ * answer nor its user's request is retained here. Eviction/revalidation releases the key.
+ */
+export function sourceDocument<T extends object>(
+  parse: (text: string, now: number) => T,
+  retain: (document: T) => boolean = () => true,
+) {
+  const documents = new WeakMap<TextResult, T>();
+  function read(source: TextResult, now = Date.now()): T {
+    const hit = documents.get(source);
+    if (hit) return hit;
+    const parsed = parse(source.text, now);
+    if (Object.isFrozen(source) && retain(parsed)) documents.set(source, parsed);
+    return parsed;
+  }
+  return { read, validate: (_text: string, source: TextResult) => void read(source) };
+}
+// Re-encoding a 1 MB shared feed for each waiting client defeats request coalescing.
+const sizes = new WeakMap<TextResult, number>();
+function enforceSize(source: TextResult, maxBytes: number) {
+  let size = sizes.get(source);
+  if (size === undefined) {
+    size = new TextEncoder().encode(source.text).byteLength;
+    sizes.set(source, size);
+  }
+  if (size > maxBytes) throw new Error('Warning feed exceeds the size limit');
 }
 const memory = new Map<string, TextResult>();
 const pending = new Map<string, Promise<TextResult>>();
@@ -320,10 +349,11 @@ async function retrieve(
   target: string,
   maxBytes: number,
   ttlMs: number,
-  validate?: (text: string) => void,
+  validate?: TextOptions['validate'],
 ): Promise<TextResult> {
   let old = memory.get(target);
-  if (!old) {
+  // Another isolate may already have refreshed the data centre's copy while ours aged.
+  if (!old || Date.now() - old.fetchedAt >= ttlMs) {
     try {
       const hit = await deadline(CACHE_TIMEOUT_MS, async (signal) => {
         const cached = await interrupted(
@@ -335,13 +365,23 @@ async function retrieve(
         );
         if (!cached) return;
         const fetchedAt = Number(cached.headers.get('x-storm-fetched-at'));
-        if (!(fetchedAt > 0 && fetchedAt <= Date.now() && Date.now() - fetchedAt < RETENTION)) {
+        if (!(
+          fetchedAt > (old?.fetchedAt ?? 0) &&
+          fetchedAt <= Date.now() &&
+          Date.now() - fetchedAt < RETENTION
+        )) {
           cancel(cached.body);
           return;
         }
         const text = await boundedText(cached, maxBytes, signal);
-        validate?.(text); // A copy that an earlier release kept unchecked is a miss.
-        return { text, fetchedAt, etag: cached.headers.get('etag') || undefined };
+        const source = Object.freeze({
+          text,
+          fetchedAt,
+          etag: cached.headers.get('etag') || undefined,
+        });
+        enforceSize(source, maxBytes);
+        validate?.(text, source); // A copy that an earlier release kept unchecked is a miss.
+        return source;
       });
       if (hit) {
         old = hit;
@@ -367,13 +407,15 @@ async function retrieve(
     }
     const text =
       response.status === 304 ? old!.text : await boundedText(response, maxBytes, signal);
-    // Before it is kept: an unusable body neither replaces the last good copy nor is served on.
-    validate?.(text);
-    return {
+    const source = Object.freeze({
       text,
       fetchedAt: Date.now(),
       etag: response.headers.get('etag') || (response.status === 304 ? old?.etag : undefined),
-    };
+    });
+    // A legacy encoding can expand in UTF-8. Check before committing either cache.
+    enforceSize(source, maxBytes);
+    validate?.(text, source);
+    return source;
   });
   remember(target, result);
   try {
@@ -413,7 +455,16 @@ export async function requestText(target: string, options: TextOptions = {}): Pr
   let task = pending.get(target);
   const kept = memory.get(target);
   // A fresh copy in memory needs no upstream read, so it is served even when reads are at capacity.
-  if (!task && kept && Date.now() - kept.fetchedAt < ttlMs) task = Promise.resolve(kept);
+  if (!task && kept && Date.now() - kept.fetchedAt < ttlMs) {
+    // Keep frequently read feeds resident even as one-off point queries fill the cache.
+    // Recency affects eviction order only. It never changes the document's age.
+    memory.delete(target);
+    memory.set(target, kept);
+    await Promise.resolve();
+    options.signal?.throwIfAborted();
+    enforceSize(kept, maxBytes);
+    return kept;
+  }
   if (!task) {
     if (pending.size >= MAX_PENDING_READS)
       throw new Error('Warning service busy; retry shortly or check the official source');
@@ -442,7 +493,6 @@ export async function requestText(target: string, options: TextOptions = {}): Pr
     removeAbort();
   }
   options.signal?.throwIfAborted();
-  if (new TextEncoder().encode(result.text).byteLength > maxBytes)
-    throw new Error('Warning feed exceeds the size limit');
+  enforceSize(result, maxBytes);
   return result;
 }

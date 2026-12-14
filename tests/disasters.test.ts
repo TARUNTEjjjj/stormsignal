@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import {
   clearDisasterCache,
+  disasterCheckDue,
   distanceKm,
   fetchDisasters,
   gdacsTimestamp,
@@ -136,6 +137,24 @@ test('expired cache and explicit refresh obtain a new snapshot', async () => {
   await fetchDisasters();
   await fetchDisasters(undefined, true);
   assert.equal(calls, 3);
+});
+
+test('visibility changes do not force early GDACS transfers and a clock reset invalidates the interval', () => {
+  for (const age of [0, 1, 30_000, 10 * 60_000 - 1])
+    assert.equal(disasterCheckDue(now, now + age), false);
+  assert.equal(disasterCheckDue(now, now + 10 * 60_000), true);
+  assert.equal(disasterCheckDue(now, now - 1), true);
+});
+
+test('an aborted GDACS transfer cannot become the next tab visit’s cached snapshot', async () => {
+  const controller = new AbortController();
+  globalThis.fetch = async () => {
+    controller.abort();
+    return response([feature()]);
+  };
+  await assert.rejects(fetchDisasters(controller.signal), { name: 'AbortError' });
+  globalThis.fetch = async () => response([]);
+  assert.deepEqual((await fetchDisasters()).events, []);
 });
 
 test('failed feed is explicit, never replaced by an empty success or fabricated reports', async () => {

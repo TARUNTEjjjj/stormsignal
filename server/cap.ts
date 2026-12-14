@@ -1,6 +1,7 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import type { WeatherAlert } from '../src/types.ts';
 import { AREA_TEXT_LIMIT, areaNamesText } from '../src/presentation.ts';
+import { sourceDocument, type TextResult } from './http.ts';
 
 export interface CapReference {
   sender: string;
@@ -335,16 +336,20 @@ export function newestFirst<T extends { publishedAt: number | null; order: numbe
   };
 }
 
+function checkPublication(sent: number, now: number) {
+  if (!Number.isFinite(now)) throw new Error('Invalid clock.');
+  if (sent > now + 300_000) throw new Error('CAP publication time is in the future.');
+}
+
 /** Preserve cancellation metadata and all languages; filtering is a separate operation. */
 export function parseCap(raw: string, now = Date.now()): CapDocument {
-  if (!Number.isFinite(now)) throw new Error('Invalid clock.');
   // Resolve each consumed element's own namespace before removing prefixes.
   // Merely declaring an unused CAP prefix does not make a foreign element CAP.
   validateCapNamespaces(xml(raw, namespaceParser));
   const root = record(parser.parse(raw)),
     a = record(root.alert);
   const sent = capTime(a.sent)!;
-  if (sent > now + 300_000) throw new Error('CAP publication time is in the future.');
+  checkPublication(sent, now);
   const referencesText = text(a.references, 20_000);
   const references = referencesText
     ? referencesText.split(/\s+/).map((ref) => {
@@ -413,6 +418,26 @@ export function parseCap(raw: string, now = Date.now()): CapDocument {
     infos,
   };
 }
+export const rssFeed = sourceDocument(parseRss);
+const capDocument = sourceDocument(parseCap, (document) => {
+  // A compact polygon can expand to thousands of JS arrays. Large bulletins remain
+  // valid but only their bounded raw text is retained between requests.
+  let points = 0;
+  for (const info of document.infos)
+    for (const area of info.areas)
+      for (const polygon of area.polygons) {
+        points += polygon.length;
+        if (points > 1_000) return false;
+      }
+  return true;
+});
+export const validateCap = capDocument.validate;
+export function readCap(source: TextResult, now = Date.now()): CapDocument {
+  const document = capDocument.read(source, now);
+  checkPublication(document.sent, now);
+  return document;
+}
+
 // CAP references identify the entire message, including when it was issued. Keep this identity
 // apart from the public alert id, which identifies one info block and is bounded for storage.
 export const CAP_MESSAGE_KEY = Symbol('CAP message key');

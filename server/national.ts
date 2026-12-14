@@ -7,8 +7,9 @@ import {
   capReferenceKey,
   capReferencesInForce,
   newestFirst,
-  parseCap,
-  parseRss,
+  readCap,
+  rssFeed,
+  validateCap,
   upcomingCapNote,
   upcomingCapRecords,
   type CapArea,
@@ -16,7 +17,13 @@ import {
   type CapWeatherAlert,
 } from './cap.ts';
 import { capAreaGeometry, capPolygonContains } from './global.ts';
-import { LIVE_TTL_MS, requestText, type TextOptions, type TextResult } from './http.ts';
+import {
+  LIVE_TTL_MS,
+  requestText,
+  sourceDocument,
+  type TextOptions,
+  type TextResult,
+} from './http.ts';
 
 type RequestText = (url: string, options?: TextOptions) => Promise<TextResult>;
 export interface NationalAlertResult extends AlertResult {
@@ -118,11 +125,11 @@ function detailUrl(raw: string, country: 'PH' | 'ID'): string {
 }
 interface Feed {
   items: Array<{ url: string; publishedAt: number | null; order: number | null }>;
+  updatedAt?: number | null;
   /** RSS only: some publication times name no time zone, so they order entries but are no instants. */
   unzonedTimes?: boolean;
 }
-function feedItems(raw: string, country: 'PH' | 'ID', now: number): Feed {
-  if (country === 'ID') return parseRss(raw);
+const atomFeed = sourceDocument((raw, now): Feed => {
   if (
     new TextEncoder().encode(raw).byteLength > MAX_FEED_BYTES ||
     /<!\s*(?:DOCTYPE|ENTITY)\b/i.test(raw) ||
@@ -132,7 +139,7 @@ function feedItems(raw: string, country: 'PH' | 'ID', now: number): Feed {
   const feed = record(record(parser.parse(raw)).feed);
   if (feed['@_xmlns'] !== 'http://www.w3.org/2005/Atom')
     throw new Error('Expected an official Atom feed.');
-  timestamp(feed.updated, now);
+  const updatedAt = timestamp(feed.updated, now);
   if (Object.keys(feed).some((name) => name.endsWith(':entry')))
     throw new Error('Unexpected namespaced official feed entry.');
   // Every entry is kept, as in parseRss: the newest are chosen once the entries are ordered.
@@ -156,8 +163,8 @@ function feedItems(raw: string, country: 'PH' | 'ID', now: number): Feed {
     const publishedAt = timestamp(entry.updated ?? entry.published, now);
     return { url: text(cap['@_href'], 4000), publishedAt, order: publishedAt };
   });
-  return { items };
-}
+  return { items, updatedAt };
+});
 function contains(area: CapArea, place: Place): boolean {
   return (
     area.polygons.some((polygon) => capPolygonContains(polygon, place.latitude, place.longitude)) ||
@@ -201,7 +208,7 @@ export function createNationalAlertAdapter(
       () => controller.abort(new Error('Direct official warning check timed out.')),
       Math.min(Math.max(options.deadlineMs ?? 14_000, 1), 14_000),
     );
-    const read = async (url: string): Promise<TextResult> => {
+    const read = async (url: string, validate: TextOptions['validate']): Promise<TextResult> => {
       controller.signal.throwIfAborted();
       let remove = () => {};
       try {
@@ -211,7 +218,12 @@ export function createNationalAlertAdapter(
           remove = () => controller.signal.removeEventListener('abort', stop);
         });
         return await Promise.race([
-          request(url, { maxBytes: MAX_FEED_BYTES, ttlMs: LIVE_TTL_MS, signal: controller.signal }),
+          request(url, {
+            maxBytes: MAX_FEED_BYTES,
+            ttlMs: LIVE_TTL_MS,
+            signal: controller.signal,
+            validate,
+          }),
           interrupted,
         ]);
       } finally {
@@ -219,8 +231,11 @@ export function createNationalAlertAdapter(
       }
     };
     try {
-      const received = await read(source.feed);
-      const feed = feedItems(received.text, country, now());
+      const parser = country === 'PH' ? atomFeed : rssFeed;
+      const received = await read(source.feed, parser.validate);
+      const feed = parser.read(received, now());
+      if (country === 'PH' && feed.updatedAt != null && feed.updatedAt > now() + 300_000)
+        throw new Error('Invalid official feed timestamp.');
       if (
         feed.items.some((item) => item.publishedAt !== null && item.publishedAt > now() + 300_000)
       )
@@ -244,9 +259,9 @@ export function createNationalAlertAdapter(
             attempted++;
             try {
               const url = detailUrl(item.url, country);
-              const result = await read(url);
+              const result = await read(url, validateCap);
               loaded.push({
-                document: parseCap(result.text, now()),
+                document: readCap(result, now()),
                 url,
                 fetchedAt: result.fetchedAt,
               });

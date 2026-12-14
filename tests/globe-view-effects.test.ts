@@ -40,7 +40,7 @@ try {
     platform: 'node',
     format: 'esm',
     loader: { '.css': 'empty' },
-    external: ['three', 'three/*'],
+    external: ['three', 'three/*', '../land-map'],
     logLevel: 'error',
     plugins: [
       {
@@ -290,7 +290,7 @@ function engine({
 
 /** GlobeView on a stand-in page: its refs point at stand-in elements, as React would attach. */
 function globeView(stand: Engine, props: Partial<Parameters<typeof view.default>[0]> = {}) {
-  const surface = focusable('globe');
+  const surface = Object.assign(focusable('globe'), { clientHeight: 560 });
   const restart = focusable('Restart');
   const control = focusable('Zoom in');
   const inCard = new Set<unknown>([surface, restart, control]);
@@ -833,4 +833,23 @@ test('a NASA image the page decoded is let go a minute after the last globe clos
     revoked.mock.calls.map(({ arguments: [address] }) => address),
     [fallback.src],
   );
+});
+
+test('buildings open at the selected place, close back to the globe, and honor a turned camera', async () => {
+  const { mounted, scene } = await ready();
+  assert.equal(mounted.props.land, null);
+  (mounted.props.onBuildings as () => void)();
+  mounted.flush();
+  const panel = () => (mounted.props.land as Element).props;
+  const camera = () => panel().camera as { centre: LatLon; zoom: number };
+  assert.deepEqual(camera().centre, chennai);
+  assert.ok(camera().zoom >= 16);
+  (panel().onBack as () => void)();
+  mounted.flush();
+  assert.equal(mounted.props.land, null);
+  scene.events.turned();
+  scene.events.ground!();
+  mounted.flush();
+  assert.ok(camera().zoom > 2 && camera().zoom < 10);
+  mounted.unmount();
 });

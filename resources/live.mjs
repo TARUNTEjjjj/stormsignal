@@ -2,23 +2,36 @@ import {normalizeCatalog, catalogJSON, isOlderCatalog, loadRemoteCatalog, loadBu
 import {createCatalogStore} from './storage.mjs';
 
 export const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
+// A class or event can open thousands of tabs at once. Spread their background
+// checks over up to 30 seconds without shortening the minimum polling interval.
+const MAX_SPREAD_MS = 30_000;
+export function refreshSpreadMs(intervalMs, sample) {
+  const windowMs = Math.min(MAX_SPREAD_MS, Math.floor(intervalMs / 30));
+  return Number.isFinite(sample) ? Math.floor(windowMs * Math.max(0, Math.min(1, sample))) : 0;
+}
 const sameCatalog = (a, b) => !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
 
 export function createCatalogController({store = createCatalogStore(), fetchRemote = loadRemoteCatalog,
   fetchBundled = loadBundledCatalog, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
-  intervalMs = REFRESH_INTERVAL_MS, onChange = () => {}, countInterruptedChecks = false} = {}) {
+  intervalMs = REFRESH_INTERVAL_MS, onChange = () => {}, random = Math.random,
+  background = false, countInterruptedChecks = false} = {}) {
   if (!Number.isFinite(intervalMs) || intervalMs < 1 || intervalMs > 24 * 60 * 60 * 1000) throw new Error('Invalid refresh interval');
   let state = {catalog: null, source: null, refreshing: false, lastSuccessfulCheck: null,
     lastAttemptCompleted: null, nextCheckAt: null, savedOffline: false, storageError: false, error: null, retainedNewer: false};
-  let running = false, initialized = false, initializing, startupAbort, active, timer, generation = 0, unsubscribe;
+  let running = false, initialized = false, initializing, startupAbort, active, timer, generation = 0, unsubscribe, scheduledAt;
   const getState = () => ({...state});
   const emit = patch => { state = {...state, ...patch}; onChange(getState()); };
   const valid = (id, signal) => running && generation === id && !signal?.aborted;
   const normalized = value => JSON.parse(catalogJSON(normalizeCatalog(value)));
-  function schedule(delay = intervalMs) {
+  function schedule(delay) {
     clearTimer(timer); timer = undefined;
     if (!running) return;
     timer = setTimer(() => { timer = undefined; void refresh(); }, Math.max(0, delay));
+  }
+  function plan(start, delay, patch = {}) {
+    scheduledAt = start;
+    schedule(delay);
+    emit({...patch, nextCheckAt: start + delay});
   }
   async function reconcileSaved() {
     const id = generation;
@@ -79,8 +92,8 @@ export function createCatalogController({store = createCatalogStore(), fetchRemo
         if (valid(id, abort.signal) && active === request) {
           active = undefined;
           const completed = now();
-          emit({refreshing: false, lastAttemptCompleted: completed, nextCheckAt: completed + intervalMs});
-          schedule();
+          plan(completed, intervalMs + refreshSpreadMs(intervalMs, random()),
+            {refreshing: false, lastAttemptCompleted: completed});
         }
       }
       return getState();
@@ -90,13 +103,12 @@ export function createCatalogController({store = createCatalogStore(), fetchRemo
   function checkIfDue() {
     if (!running || !initialized) return initializing ?? Promise.resolve(getState());
     if (active) return active.promise;
-    const time = now(), completed = state.lastAttemptCompleted;
-    if (completed === null || time - completed >= intervalMs) return refresh();
-    if (time < completed) {
+    const time = now(), due = state.nextCheckAt;
+    if (due === null || time >= due) return refresh();
+    if (time < scheduledAt) {
       // Wall-clock corrections must not postpone the next elapsed-time check
       // indefinitely or turn a focus event into an immediate request storm.
-      emit({lastAttemptCompleted: time, nextCheckAt: time + intervalMs});
-      schedule();
+      plan(time, due - scheduledAt, {lastAttemptCompleted: state.lastAttemptCompleted === null ? null : time});
     }
     return Promise.resolve(getState());
   }
@@ -106,7 +118,7 @@ export function createCatalogController({store = createCatalogStore(), fetchRemo
     const id = ++generation;
     unsubscribe = store.subscribe?.(() => { void reconcileSaved(); });
     if (initialized) {
-      const remaining = state.nextCheckAt === null ? 0 : Math.min(intervalMs, Math.max(0, state.nextCheckAt - now()));
+      const remaining = state.nextCheckAt === null ? 0 : Math.min(intervalMs + MAX_SPREAD_MS, Math.max(0, state.nextCheckAt - now()));
       schedule(remaining);
       void reconcileSaved();
       return checkIfDue();
@@ -121,6 +133,13 @@ export function createCatalogController({store = createCatalogStore(), fetchRemo
       } catch {}
       if (!valid(id)) return getState();
       initialized = true;
+      // A foreground explorer or an empty local library needs its first result
+      // immediately. The host app already has a usable local copy in this case.
+      const delay = background && state.catalog ? refreshSpreadMs(intervalMs, random()) : 0;
+      if (delay > 0) {
+        plan(now(), delay);
+        return getState();
+      }
       return refresh();
     })();
     initializing = startup;
@@ -140,7 +159,8 @@ export function createCatalogController({store = createCatalogStore(), fetchRemo
     unsubscribe?.(); unsubscribe = undefined;
     if (!interrupted) { emit({refreshing: false}); return; }
     const attempted = now();
-    emit({refreshing: false, lastAttemptCompleted: attempted, nextCheckAt: attempted + intervalMs});
+    plan(attempted, intervalMs + refreshSpreadMs(intervalMs, random()),
+      {refreshing: false, lastAttemptCompleted: attempted});
   }
   return {start, refresh, checkIfDue, reconcileSaved, stop, getState};
 }

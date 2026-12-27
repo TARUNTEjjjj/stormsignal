@@ -1,21 +1,72 @@
 #!/usr/bin/env node
 /** Optional local API and explicit refresh CLI. No network requests when serving. */
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateConfig, readCatalog, refreshCatalog, queryCatalog, createSeedSnapshot, writeSnapshot } from './resource-catalog.mjs';
 
+// One public snapshot per server. Recheck file identity even on a cache hit so an
+// atomic refresh, deletion or replacement takes effect on the next request.
+async function revision(path) {
+  if (!path) return null;
+  try {
+    const file = await stat(path, { bigint: true });
+    return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(':');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function createReader(config, snapshotPath, now) {
+  let pending, cached;
+  async function load() {
+    const key = await revision(snapshotPath);
+    const at = new Date(typeof now === 'function' ? now() : (now ?? Date.now())).getTime();
+    if (!Number.isFinite(at)) throw new Error('Invalid catalog clock.');
+    if (!cached || cached.key !== key || at < cached.at || at >= cached.expires) {
+      const snapshot = await readCatalog(config, { snapshotPath, now: at });
+      // Ranking depends on age. Expire sooner if an item crosses its exact
+      // freshness boundary (readCatalog marks it stale strictly after the TTL).
+      let expires = at + 60_000;
+      for (const item of snapshot.items) {
+        if (!item.stale && item.fetchedAt) {
+          expires = Math.min(expires, Date.parse(item.fetchedAt) + Math.floor(config.ttlHours * 3_600_000) + 1);
+        }
+      }
+      cached = { key, at, expires, snapshot, results: new Map() };
+    }
+    return { view: cached, maxAge: Math.floor((cached.expires - at) / 1000) };
+  }
+  // Overlapping filters share the disk read, never request headers or a response.
+  return () => pending ??= load().finally(() => { pending = undefined; });
+}
+
+function representation({ snapshot, results }, filters) {
+  const key = JSON.stringify([filters.category, filters.q, filters.limit]);
+  if (results.has(key)) return results.get(key);
+  const bytes = Buffer.from(JSON.stringify(queryCatalog(snapshot, filters)));
+  if (bytes.length > 1_000_000) return null;
+  const result = { bytes, tag: '"' + createHash('sha256').update(bytes).digest('hex') + '"' };
+  // Bound memory independently of the number of distinct search strings.
+  if (results.size >= 8) results.delete(results.keys().next().value);
+  results.set(key, result);
+  return result;
+}
+
 export function createResourceServer(configInput, { snapshotPath, allowedOrigins = [], now } = {}) {
   const config = validateConfig(configInput);
+  const read = createReader(config, snapshotPath, now);
   const origins = new Set(allowedOrigins.map((value) => {
     const url = new URL(value);
     if (!['http:', 'https:'].includes(url.protocol) || url.origin !== value) throw new Error('Allowed origins must be exact HTTP(S) origins.');
     return value;
   }));
   const server = createServer(async (request, response) => {
-    const headers = { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=60', 'Access-Control-Expose-Headers': 'Content-Type' };
+    const headers = { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Access-Control-Expose-Headers': 'Content-Type, ETag', Vary: 'Origin' };
     const origin = request.headers.origin;
     const reply = (status, body) => { response.writeHead(status, headers); response.end(JSON.stringify(body)); };
     const port = server.address()?.port;
@@ -26,7 +77,6 @@ export function createResourceServer(configInput, { snapshotPath, allowedOrigins
       try { sameOrigin = new URL(origin).host === request.headers.host && new URL(origin).protocol === 'http:'; } catch { /* Invalid Origin is rejected below. */ }
       if (!origins.has(origin) && !sameOrigin) return reply(403, { error: 'Origin is not allowed.' });
       headers['Access-Control-Allow-Origin'] = origin;
-      headers.Vary = 'Origin';
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return reply(405, { error: 'Only GET and HEAD are supported.' });
     let url;
@@ -39,10 +89,18 @@ export function createResourceServer(configInput, { snapshotPath, allowedOrigins
     if (category && !config.categories.some((item) => item.id === category)) return reply(400, { error: 'Unknown category.' });
     if (q.length > 200 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) return reply(400, { error: 'Use q up to 200 characters and limit between 1 and 200.' });
     try {
-      const snapshot = await readCatalog(config, { snapshotPath, now });
-      const result = queryCatalog(snapshot, { category, q, limit });
-      if (Buffer.byteLength(JSON.stringify(result)) > 1_000_000) return reply(503, { error: 'Catalog exceeds the response size limit.' });
-      return reply(200, result);
+      const { view, maxAge } = await read();
+      const result = representation(view, { category, q, limit });
+      if (!result) return reply(503, { error: 'Catalog exceeds the response size limit.' });
+      headers.ETag = result.tag;
+      headers['Cache-Control'] = `public, max-age=${maxAge}, must-revalidate`;
+      const condition = request.headers['if-none-match'];
+      if (condition === '*' || condition?.split(',').some(tag => tag.trim().replace(/^W\//, '') === result.tag)) {
+        response.writeHead(304, headers);
+        return response.end();
+      }
+      response.writeHead(200, { ...headers, 'Content-Length': result.bytes.length });
+      return response.end(request.method === 'HEAD' ? undefined : result.bytes);
     } catch { return reply(503, { error: 'Catalog is temporarily unavailable.' }); }
   });
   server.requestTimeout = 10_000;

@@ -1871,8 +1871,8 @@ export default function App() {
                   City search uses GeoNames via Open-Meteo. Searches, selected coordinates, and your
                   IP address are sent to the relevant weather, imagery, geocoding, and map
                   providers. In Full workspace, the dashboard also reads the resource library's
-                  collection from GitHub every 15 minutes. Device location is requested only when
-                  you choose it. Saved places and checklist progress stay in this browser. No
+                  collection from GitHub about every 15 minutes. Device location is requested only
+                  when you choose it. Saved places and checklist progress stay in this browser. No
                   accounts, ads, or analytics. Interface uses system fonts without font downloads.
                   Offline briefings and emergency plans stay on your device until you download or
                   share them.{' '}

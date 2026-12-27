@@ -404,13 +404,17 @@ test('corrupt snapshots safely fall back to seeds', async (t) => {
   assert.equal((await readCatalog(config, { snapshotPath, now: NOW })).status, 'seed');
 });
 
+async function loopback(t, snapshotPath, now = NOW) {
+  const server = createResourceServer(config, { snapshotPath, now, allowedOrigins: ['http://localhost:5173'] });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => new Promise((done) => server.close(done)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
 test('loopback API is read-only, filters resources, enforces CORS, and keeps cache private', async (t) => {
   const { snapshotPath } = await fixture(t);
   await refreshCatalog(config, options({ snapshotPath, fetchImpl: successfulFetch }));
-  const server = createResourceServer(config, { snapshotPath, now: NOW, allowedOrigins: ['http://localhost:5173'] });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  t.after(() => new Promise((done) => server.close(done)));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const base = await loopback(t, snapshotPath);
   const response = await fetch(`${base}/api/resources?q=sympy&limit=1`, { headers: { Origin: 'http://localhost:5173' } });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('access-control-allow-origin'), 'http://localhost:5173');
@@ -424,4 +428,86 @@ test('loopback API is read-only, filters resources, enforces CORS, and keeps cac
   const rejectedHost = await new Promise((done, reject) => { const request = httpRequest(`${base}/api/resources`, { headers: { Host: 'evil.test' } }, (response) => { response.resume(); done(response.statusCode); }); request.on('error', reject); request.end(); });
   assert.equal(rejectedHost, 403);
   assert.equal((await fetch(`${base}/refresh`)).status, 404);
+});
+
+test('catalog validators apply to the selected bytes, with independent origins and bodyless HEAD/304', async (t) => {
+  const { snapshotPath } = await fixture(t);
+  await refreshCatalog(config, options({ snapshotPath, fetchImpl: successfulFetch }));
+  const base = await loopback(t, snapshotPath);
+  const url = base + '/api/resources';
+  const initial = await fetch(url);
+  const tag = initial.headers.get('etag');
+  assert.match(tag, /^"[a-f0-9]{64}"$/);
+  assert.equal(initial.headers.get('vary'), 'Origin');
+  assert.equal(initial.headers.get('access-control-allow-origin'), null);
+  const size = (await initial.arrayBuffer()).byteLength;
+  const head = await fetch(url, { method: 'HEAD' });
+  assert.equal(head.headers.get('etag'), tag);
+  assert.equal(head.headers.get('content-length'), String(size));
+  assert.equal(await head.text(), '');
+  for (const [method, condition] of [['GET', '"other", W/' + tag], ['HEAD', tag], ['GET', '*']]) {
+    const hit = await fetch(url, { method, headers: { 'If-None-Match': condition, Origin: 'http://localhost:5173' } });
+    assert.equal(hit.status, 304);
+    assert.equal(hit.headers.get('etag'), tag);
+    assert.equal(hit.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+    assert.equal(hit.headers.get('vary'), 'Origin');
+    assert.equal(await hit.text(), '');
+  }
+  const filtered = await fetch(url + '?q=nomatch', { headers: { 'If-None-Match': tag } });
+  assert.equal(filtered.status, 200);
+  assert.notEqual(filtered.headers.get('etag'), tag);
+  assert.equal((await filtered.json()).total, 0);
+  for (const [path, origin, status] of [['', 'https://evil.test', 403], ['?limit=0', 'http://localhost:5173', 400]]) {
+    const error = await fetch(url + path, { headers: { 'If-None-Match': '*', Origin: origin } });
+    assert.equal(error.status, status);
+    assert.equal(error.headers.get('cache-control'), 'no-store');
+    assert.equal(error.headers.get('etag'), null);
+  }
+});
+
+test('concurrent readers see their own filter and pick up atomic replacement and deletion', async (t) => {
+  const { snapshotPath } = await fixture(t);
+  const url = await loopback(t, snapshotPath) + '/resources/catalog.json';
+  const seed = await fetch(url);
+  assert.equal((await seed.json()).status, 'seed');
+  await refreshCatalog(config, options({ snapshotPath, fetchImpl: successfulFetch }));
+  const tags = await Promise.all(Array.from({ length: 32 }, async (_, index) => {
+    const match = index % 2 === 0;
+    const response = await fetch(url + '?q=' + (match ? 'sympy' : 'omit' + index), {
+      headers: { 'If-None-Match': seed.headers.get('etag') },
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.status, 'cached');
+    assert.equal(body.total, match ? 1 : 0);
+    return response.headers.get('etag');
+  }));
+  assert.equal(new Set(tags).size, 2);
+  await rm(snapshotPath);
+  const removed = await fetch(url, { headers: { 'If-None-Match': tags[0] } });
+  assert.equal(removed.status, 200);
+  assert.equal((await removed.json()).status, 'seed');
+  assert.equal(removed.headers.get('etag'), seed.headers.get('etag'));
+});
+
+test('catalog cache cannot extend item freshness or persist a stale result after clock rollback', async (t) => {
+  const { snapshotPath } = await fixture(t);
+  await refreshCatalog(config, options({ snapshotPath, fetchImpl: successfulFetch }));
+  const cutoff = Date.parse(NOW) + 24 * 3_600_000;
+  let time = cutoff - 999;
+  const url = await loopback(t, snapshotPath, () => time) + '/api/resources';
+  const fresh = await fetch(url);
+  assert.equal((await fresh.json()).status, 'cached');
+  assert.match(fresh.headers.get('cache-control'), /max-age=1,/);
+  const headers = { 'If-None-Match': fresh.headers.get('etag') };
+  time = cutoff;
+  const boundary = await fetch(url, { headers });
+  assert.equal(boundary.status, 304);
+  assert.match(boundary.headers.get('cache-control'), /max-age=0,/);
+  time++;
+  const expired = await fetch(url, { headers });
+  assert.equal(expired.status, 200);
+  assert.equal((await expired.json()).items[0].stale, true);
+  time = cutoff - 1;
+  assert.equal((await (await fetch(url)).json()).items[0].stale, false);
 });

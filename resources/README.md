@@ -40,7 +40,7 @@ Implementation follows the official [GitHub search API](https://docs.github.com/
 
 ## Automatic checks and offline collections in the web app
 
-While the resource library is open, or the dashboard is open in Full workspace with a connection, the browser checks the fixed public GitHub snapshot on startup and every 15 minutes after the preceding check completes. Returning to a tab, restoring it from the back/forward cache, or reconnecting checks again when due. Background-tab throttling and device sleep can defer a timer; a closed browser does not run these checks.
+While the resource library is open, or the dashboard is open in Full workspace with a connection, the browser checks the fixed public GitHub snapshot at startup and 15 to 15½ minutes after each check completes. With a usable local copy, the dashboard spreads initial checks over 30 seconds. Opening the library or refreshing manually checks immediately. Returning to a tab, restoring it from the back/forward cache, or reconnecting checks again when due. Background-tab throttling and device sleep can defer a timer; a closed browser does not run these checks.
 
 Validated public metadata is saved in this site's IndexedDB storage. The saved edition is available immediately on later visits, and an older CDN response cannot replace newer saved data. Network or validation failures preserve the last valid collection; storage denial or quota failures are reported without blocking the library. Source observation dates remain unchanged, and the library distinguishes the last successful check from the collection date.
 

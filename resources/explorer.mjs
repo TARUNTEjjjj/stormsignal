@@ -81,7 +81,7 @@ export async function startExplorer() {
     byId('refresh').textContent = state.refreshing ? 'Refreshing…' : 'Refresh now';
     byId('refresh').setAttribute('aria-busy', String(state.refreshing));
     byId('last-checked').textContent = `Last successful check: ${timeLabel(state.lastSuccessfulCheck)}`;
-    byId('next-check').textContent = state.refreshing ? 'Next check: after this request completes' : state.nextCheckAt === null ? 'Checks every 15 minutes while this app is open' : `Next check: ${timeLabel(state.nextCheckAt)}`;
+    byId('next-check').textContent = state.refreshing ? 'Next check: after this request completes' : state.nextCheckAt === null ? 'Checks about every 15 minutes while this app is open' : `Next check: ${timeLabel(state.nextCheckAt)}`;
     byId('refresh-status').textContent = state.refreshing ? 'Checking the published GitHub collection…' : state.error || (state.retainedNewer ? 'The downloaded copy was older. Your newer collection is kept.' : 'Automatic checks are on. Search and sorting stay as you leave them.');
     const saved = state.savedOffline ? 'Saved offline snapshot' : state.storageError ? 'Offline saving unavailable in this browser' : 'This collection has not been saved in this browser';
     const page = shell.pending ? 'preparing the offline library…' : shell.available ? 'offline library ready' : 'offline page unavailable';

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PROJECT, normalizeCatalog, isOlderCatalog, catalogJSON, loadRemoteCatalog} from '../resources/catalog.mjs';
 import {createCatalogStore, CATALOG_KEY} from '../resources/storage.mjs';
-import {createCatalogController, bindCatalogLifecycle, REFRESH_INTERVAL_MS} from '../resources/live.mjs';
+import {createCatalogController, bindCatalogLifecycle, REFRESH_INTERVAL_MS, refreshSpreadMs} from '../resources/live.mjs';
 
 const snapshot = (date = '2026-11-14T00:00:00Z', title = 'Latest collection') => normalizeCatalog({schemaVersion: 1, project: PROJECT,
   title, status: 'live', fetchedAt: date, categories: [{id: 'math', title: 'Mathematics'}],
@@ -37,7 +37,7 @@ function memoryStore(initial = null) {
 function setup(options = {}) {
   const timer = clock(), store = memoryStore();
   const controller = createCatalogController({store, fetchBundled: async () => snapshot('2026-11-12T00:00:00Z', 'Bundled'),
-    fetchRemote: async () => snapshot(), ...timer, ...options});
+    fetchRemote: async () => snapshot(), random: () => 0, ...timer, ...options});
   return {controller, timer, store};
 }
 
@@ -73,9 +73,73 @@ test('completion-based timer, manual refresh, and focus checks coalesce in-fligh
   controller.stop(); assert.equal(timer.count(), 0);
 });
 
+test('25,000 evenly spaced random samples distribute background polls across 30 seconds', () => {
+  const seconds = Array(30).fill(0);
+  for (let i = 0; i < 25_000; i++) {
+    const delay = refreshSpreadMs(REFRESH_INTERVAL_MS, i / 25_000);
+    assert.ok(delay >= 0 && delay < 30_000);
+    seconds[Math.floor(delay / 1000)]++;
+  }
+  assert.equal(Math.min(...seconds), 833);
+  assert.equal(Math.max(...seconds), 834);
+  assert.equal(refreshSpreadMs(3000, 0.5), 50);
+  assert.equal(refreshSpreadMs(86_400_000, 1), 30_000);
+});
+
+test('background startup, focus, and resume share the scheduled check without claiming a download', async () => {
+  let calls = 0;
+  const {controller, timer} = setup({background: true, random: () => 0.5,
+    fetchRemote: async () => { calls++; return snapshot(); }});
+  await controller.start();
+  assert.equal(calls, 0);
+  assert.equal(controller.getState().source, 'bundled');
+  assert.equal(controller.getState().lastSuccessfulCheck, null);
+  assert.equal(controller.getState().nextCheckAt, timer.now() + 15_000);
+  await timer.advance(4000);
+  await controller.checkIfDue();
+  controller.stop();
+  await timer.advance(3000);
+  await controller.start();
+  await timer.advance(7999);
+  assert.equal(calls, 0);
+  await timer.advance(1);
+  assert.equal(calls, 1);
+  assert.equal(controller.getState().lastSuccessfulCheck, timer.now());
+  await timer.advance(REFRESH_INTERVAL_MS);
+  await controller.checkIfDue();
+  assert.equal(calls, 1);
+  controller.stop();
+  await controller.start();
+  await timer.advance(14_999);
+  assert.equal(calls, 1);
+  await timer.advance(1);
+  assert.equal(calls, 2);
+  controller.stop();
+  assert.equal(timer.count(), 0);
+});
+
+test('manual refresh cancels the startup delay, while an explorer or missing fallback checks immediately', async () => {
+  for (const options of [{background: true}, {background: false},
+    {background: true, fetchBundled: async () => { throw new Error('missing'); }}]) {
+    let calls = 0;
+    const {controller, timer} = setup({...options, random: () => 0.8,
+      fetchRemote: async () => { calls++; return snapshot(); }});
+    await controller.start();
+    if (options.background && !options.fetchBundled) {
+      assert.equal(calls, 0);
+      await controller.refresh();
+    }
+    assert.equal(calls, 1);
+    await timer.advance(30_000);
+    assert.equal(calls, 1);
+    assert.equal(timer.count(), 1);
+    controller.stop();
+  }
+});
+
 test('failed checks retain the saved collection and retry at a bounded cadence', async () => {
   const store = memoryStore(snapshot()), timer = clock(); let calls = 0;
-  const controller = createCatalogController({...timer, store, fetchBundled: async () => snapshot('2026-11-12T00:00:00Z'),
+  const controller = createCatalogController({...timer, store, random: () => 0, fetchBundled: async () => snapshot('2026-11-12T00:00:00Z'),
     fetchRemote: async () => { calls++; throw new Error('offline'); }});
   await controller.start();
   assert.equal(controller.getState().source, 'saved');

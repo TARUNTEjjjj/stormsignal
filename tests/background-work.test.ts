@@ -43,7 +43,7 @@ function eventTarget() {
  * one the page already runs, and its workers are installed, so an update check ends as "current".
  */
 /** `githubDelayMs` makes GitHub answer that long after a request, unless it is aborted first. */
-function dashboard(t: TestContext, { githubDelayMs = 0 } = {}) {
+function dashboard(t: TestContext, { githubDelayMs = 0, spreadSample = 0 } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 });
   const loads: number[] = [];
   const requests: string[] = [];
@@ -156,7 +156,11 @@ function dashboard(t: TestContext, { githubDelayMs = 0 } = {}) {
     registrations,
     load: async (attempt: number): Promise<BackgroundModule> => {
       loads.push(attempt);
-      return background;
+      return {
+        ...background,
+        createCatalogController: (options) =>
+          background.createCatalogController({ ...options, random: () => spreadSample }),
+      };
     },
     settle,
     /** The requests made since the last call, in a stable order. */
@@ -224,6 +228,33 @@ test('Full workspace checks for a release and the resource collection, and saves
   await page.stayOpen(1);
   assert.deepEqual(page.requests(), [VERSION_CHECK, LIVE_CATALOG_URL].sort());
   assert.deepEqual(page.loads, [0], 'the modules are requested once');
+  work.set(false);
+});
+
+test('a queued catalog check respects offline mode and a paused request keeps its spread on resume', async (t) => {
+  const page = dashboard(t, { githubDelayMs: 4_000, spreadSample: 0.5 });
+  const work = createBackgroundWork(page.load);
+  work.set(true);
+  await page.settle();
+  assert.deepEqual(page.requests(), [VERSION_CHECK, BUNDLED_CATALOG].sort());
+  work.set(false);
+  await page.stayOpen(1);
+  assert.deepEqual(page.requests(), []);
+  work.set(true);
+  await page.settle();
+  assert.deepEqual(page.requests(), [VERSION_CHECK, LIVE_CATALOG_URL].sort());
+  work.set(false);
+  await page.settle();
+  work.set(true);
+  await page.settle();
+  assert.deepEqual(page.requests(), [VERSION_CHECK]);
+  await page.stayOpen(15);
+  assert.deepEqual(page.requests(), [VERSION_CHECK]);
+  await page.comeBack();
+  assert.deepEqual(page.requests(), [VERSION_CHECK], 'reconnecting forces only a release check');
+  t.mock.timers.tick(15_000);
+  await page.settle();
+  assert.deepEqual(page.requests(), [LIVE_CATALOG_URL]);
   work.set(false);
 });
 

@@ -21,7 +21,10 @@ interface AppUpdater {
 }
 /** The parts of resources/background.mjs that the dashboard uses. */
 export interface BackgroundModule {
-  createCatalogController(options?: { countInterruptedChecks?: boolean }): CatalogController;
+  createCatalogController(options?: {
+    countInterruptedChecks?: boolean;
+    background?: boolean;
+  }): CatalogController;
   /** Returns the function that removes the page listeners and stops the controller. */
   bindCatalogLifecycle(controller: CatalogController): () => void;
   ensureOfflineShell(): Promise<unknown>;
@@ -89,7 +92,7 @@ export function createBackgroundWork(load: (attempt: number) => Promise<Backgrou
     guarded(() => {
       // One controller for the page: it remembers its last check, even one the switch interrupted,
       // so switching modes back and forth cannot ask GitHub more often than its 15-minute interval.
-      catalog ??= entry.createCatalogController({ countInterruptedChecks: true });
+      catalog ??= entry.createCatalogController({ countInterruptedChecks: true, background: true });
       unbindCatalog = entry.bindCatalogLifecycle(catalog);
       void catalog.start();
     });

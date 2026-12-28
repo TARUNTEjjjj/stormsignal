@@ -1,4 +1,4 @@
-import { parseRss, type RssFeed } from './cap.ts';
+import { isValidFeedTime, parseRss, type RssFeed } from './cap.ts';
 import { sourceDocument } from './http.ts';
 
 const footer = '</dl></div><div id="footer">public domain</div></body></html>';
@@ -43,12 +43,7 @@ export function regionalIndex(name: string, url: string) {
       const match = entry.exec(page);
       if (!match || items.length >= 1000) invalid();
       const publishedAt = Date.parse(match[2]);
-      if (
-        !Number.isFinite(publishedAt) ||
-        publishedAt < Date.UTC(2000, 0, 1) ||
-        publishedAt >= Date.UTC(2101, 0, 1) ||
-        new Date(publishedAt).toUTCString() !== match[2]
-      )
+      if (!isValidFeedTime(publishedAt) || new Date(publishedAt).toUTCString() !== match[2])
         invalid();
       items.push({ url: match[1], publishedAt, order: publishedAt });
       updatedAt = Math.max(updatedAt, publishedAt);

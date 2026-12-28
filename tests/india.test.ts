@@ -775,3 +775,16 @@ test('SACHET rejects unrelated, incomplete and invalid rendered feeds before any
     assert.deepEqual(calls, [indiaRegion(place)!.url]);
   }
 });
+
+test('SACHET rendered and XML feeds reject the same out-of-range dates at the parser', async () => {
+  for (const date of ['Fri, 31 Dec 1999 23:59:59 GMT', 'Fri, 01 Jan 2100 00:00:00 GMT']) {
+    await assert.rejects(
+      fetchIndiaAlerts(place, { now: NOW, request: request(rendered(date)) }),
+      /Unrecognized SACHET regional index/,
+    );
+    await assert.rejects(
+      fetchIndiaAlerts(place, { now: NOW, request: request(feed([link(1)], date)) }),
+      /Invalid RSS publication time/,
+    );
+  }
+});

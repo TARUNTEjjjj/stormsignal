@@ -61,6 +61,10 @@ type RecordValue = Record<string, unknown>;
 const MAX_XML_BYTES = 256_000;
 const MIN_TIME = Date.UTC(2000, 0, 1),
   MAX_TIME = Date.UTC(2100, 0, 1);
+
+export function isValidFeedTime(time: number): boolean {
+  return Number.isFinite(time) && time >= MIN_TIME && time < MAX_TIME;
+}
 const parserOptions = {
   ignoreAttributes: false,
   parseTagValue: false,
@@ -174,8 +178,7 @@ function capTime(value: unknown, required = true): number | null {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(raw))
     throw new Error('CAP timestamp needs an explicit timezone.');
   const parsed = Date.parse(raw);
-  if (!Number.isFinite(parsed) || parsed < MIN_TIME || parsed >= MAX_TIME)
-    throw new Error('Invalid CAP timestamp.');
+  if (!isValidFeedTime(parsed)) throw new Error('Invalid CAP timestamp.');
   // Date.parse normalizes impossible dates such as 30 February. Reject them.
   const day = Number(raw.slice(8, 10)),
     month = Number(raw.slice(5, 7)),
@@ -221,8 +224,7 @@ function feedTime(value: unknown): { at: number | null; order: number | null } {
   if (value === undefined || value === '') return { at: null, order: null };
   const raw = text(value, 100),
     parsed = Date.parse(raw);
-  if (!Number.isFinite(parsed) || parsed < MIN_TIME || parsed >= MAX_TIME)
-    throw new Error('Invalid RSS publication time.');
+  if (!isValidFeedTime(parsed)) throw new Error('Invalid RSS publication time.');
   if (namesZone(raw)) return { at: parsed, order: parsed };
   // The same clock reading gives the same key on every host, whatever its own zone. Date.parse
   // reads an ISO date without a time of day as UTC and every other zone-less form as local time.

@@ -689,3 +689,89 @@ test('a stalled detail holds one slot until the check deadline; the other bullet
   );
   assert.match(queued.coverage, /7 warning detail request\(s\) could not be verified/);
 });
+
+const rendered = (date = 'Sun, 01 Nov 2026 00:00:00 GMT') => `<html>
+<head>
+<META http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<link href="feed.css" rel="stylesheet" type="text/css">
+<style type="text/css">
+  body {
+    font-size:1em;
+  }
+</style>
+</head>
+<body>
+<div id="logo">
+<a href="${indiaRegion(place)!.url}">Maharashtra: CAP Disaster Alert Feeds</a>
+</div>
+<div class="Snippet" style="border-width:0; background-color:#FFF; margin:1em">
+<div class="titleWithLine">CAP Integrated Alert System Warning Updates</div>
+<dl style="padding-right:1em">
+<dd>
+<a href="${link(1)}">Display only &amp; never a source for warning text</a>
+</dd>
+<dt>
+<br>
+<span class="comments">${date}</span>
+</dt>
+</dl>
+</div>
+<div id="footer">public domain</div>
+</body>
+</html>`;
+
+test('SACHET rendered index uses only the verified CAP document for the regional result', async () => {
+  const result = await fetchIndiaAlerts(place, { now: NOW, request: request(rendered()) });
+  assert.deepEqual(result, await fetchIndiaAlerts(place, { now: NOW, request: request() }));
+  assert.equal(result.alerts[0].instruction, 'Original fixture instructions.');
+  assert.equal(result.partial, true);
+});
+test('SACHET rendered history with expired details stays unverified', async () => {
+  const result = await fetchIndiaAlerts(place, {
+    now: NOW + 2 * 86_400_000,
+    request: request(rendered()),
+  });
+  assert.equal(result.alerts.length, 0);
+  assert.equal(result.partial, true);
+  assert.match(result.coverage, /Current regional coverage is unverified/);
+});
+test('SACHET rendered page alone cannot supply a warning', async () => {
+  await assert.rejects(
+    fetchIndiaAlerts(place, { now: NOW, request: request(rendered(), { [link(1)]: rendered() }) }),
+    /details could not be verified/,
+  );
+});
+test('SACHET rejects unrelated, incomplete and invalid rendered feeds before any detail requests', async () => {
+  const page = rendered();
+  const bad = [
+    '<html><body>Maintenance</body></html>',
+    page.replace('rss_maharashtra', 'rss_tamil'),
+    page.replace('Maharashtra', 'Tamil Nadu'),
+    page.replace(link(1), 'https://other.example/1'),
+    page.replace(link(1), link(1) + '&more=2'),
+    page.replace(/<dd>[\s\S]*?<\/dt>/, ''),
+    page.replace('</dl>', '<dd></dl>'),
+    page.replace('</dl>', '<script></script></dl>'),
+    page.replace('Display only', '界'.repeat(86_000)),
+    page.slice(0, -7),
+    rendered('Mon, 01 Nov 2026 00:00:00 GMT'),
+    rendered('Sun, 01 Nov 2026 00:00:00'),
+    rendered('Sun, 01 Nov 2026 12:00:00 GMT'),
+  ];
+  for (const text of bad) {
+    const calls: string[] = [];
+    await assert.rejects(
+      fetchIndiaAlerts(place, {
+        now: NOW,
+        request: async (url, opts) => {
+          calls.push(url);
+          const doc = Object.freeze({ text, fetchedAt: NOW });
+          opts?.validate?.(text, doc);
+          return doc;
+        },
+      }),
+      /Unrecognized SACHET regional index|invalid future publication/,
+    );
+    assert.deepEqual(calls, [indiaRegion(place)!.url]);
+  }
+});

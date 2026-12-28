@@ -4,13 +4,13 @@ import {
   capAreaText,
   newestFirst,
   readCap,
-  rssFeed,
   validateCap,
   upcomingCapNote,
   upcomingCapRecords,
   type CapDocument,
 } from './cap.ts';
 import { LIVE_TTL_MS, requestText } from './http.ts';
+import { regionalIndex } from './sachet-index.ts';
 
 const BASE = 'https://sachet.ndma.gov.in/cap_public_website/';
 const OFFICIAL = 'https://sachet.ndma.gov.in/';
@@ -57,6 +57,12 @@ export const INDIA_REGIONS = [
   ['Uttar Pradesh', 'uttar'],
   ['West Bengal', 'west'],
 ] as const;
+const indexes = new Map(
+  INDIA_REGIONS.map(([name, slug]) => {
+    const url = `${BASE}rss/rss_${slug}.xml`;
+    return [url, regionalIndex(name, url)] as const;
+  }),
+);
 const normalized = (value: string) =>
   value
     .toLowerCase()
@@ -148,8 +154,9 @@ export async function fetchIndiaAlerts(
     }
   };
   try {
-    const received = await read(region.url, rssFeed.validate);
-    const feed = rssFeed.read(received);
+    const index = indexes.get(region.url)!;
+    const received = await read(region.url, index.validate);
+    const feed = index.read(received);
     if (feed.updatedAt !== null && feed.updatedAt > now + 300_000)
       throw new Error(
         `The ${region.name} SACHET feed has an invalid future publication time. Current regional warning coverage cannot be confirmed. Check SACHET and IMD directly.`,

@@ -81,7 +81,8 @@ function profile(values) {
 async function run() {
   const page = await asset('index.html', 4 * 1024 * 1024);
   const version = await asset('app-version.json', 32 * 1024, true);
-  const expectedBytes = page.body.length * (visitors / 100) + (version?.body.length ?? 0) * visitors;
+  const expectedBytes =
+    page.body.length * (visitors / 100) + (version?.body.length ?? 0) * visitors;
   if (expectedBytes > 256 * 1024 * 1024) throw new Error('Compressed transfer exceeds 256 MiB.');
 
   const server = createServer((req, res) => {
@@ -103,9 +104,19 @@ async function run() {
     server.listen(0, host, resolve);
   });
   const port = server.address().port;
-  const agent = new Agent({ keepAlive: true, maxSockets: concurrency, maxTotalSockets: concurrency });
-  const latency = [], startLag = [];
-  let active = 0, peak = 0, completed = 0, unchanged = 0, wire = 0, decoded = 0;
+  const agent = new Agent({
+    keepAlive: true,
+    maxSockets: concurrency,
+    maxTotalSockets: concurrency,
+  });
+  const latency = [],
+    startLag = [];
+  let active = 0,
+    peak = 0,
+    completed = 0,
+    unchanged = 0,
+    wire = 0,
+    decoded = 0;
   let stopped = false;
   const deadline = setTimeout(() => {
     stopped = true;
@@ -130,10 +141,15 @@ async function run() {
       const body = Buffer.concat(chunks);
       const full = expectedStatus === 200;
       if (
-        !response.complete || response.statusCode !== expectedStatus ||
-        response.headers.etag !== file.etag || response.headers['cache-control'] !== file.policy ||
-        (full ? response.headers['content-encoding'] !== 'gzip' || !body.equals(file.body) : body.length !== 0)
-      ) throw new Error(`Invalid HTTP ${response.statusCode} response for ${file.path}.`);
+        !response.complete ||
+        response.statusCode !== expectedStatus ||
+        response.headers.etag !== file.etag ||
+        response.headers['cache-control'] !== file.policy ||
+        (full
+          ? response.headers['content-encoding'] !== 'gzip' || !body.equals(file.body)
+          : body.length !== 0)
+      )
+        throw new Error(`Invalid HTTP ${response.statusCode} response for ${file.path}.`);
       latency.push(performance.now() - sent);
       wire += body.length;
       if (full) decoded += file.rawBytes;
@@ -145,7 +161,7 @@ async function run() {
 
   async function worker(slot) {
     for (let i = slot; i < visitors; i += concurrency) {
-      const due = start + rampMs * i / visitors;
+      const due = start + (rampMs * i) / visitors;
       const delay = due - performance.now();
       if (delay > 0) await sleep(Math.ceil(delay));
       startLag.push(Math.max(0, performance.now() - due));
@@ -161,21 +177,54 @@ async function run() {
     const elapsed = performance.now() - start;
     const requests = visitors * (version ? 2 : 1);
     if (
-      stopped || elapsed > 25_000 || completed !== visitors || latency.length !== requests ||
-      unchanged !== visitors * 0.99 || wire !== expectedBytes || peak > concurrency
-    ) throw new Error('Run did not meet the time, request, concurrency or transfer checks.');
-    console.log(JSON.stringify({
-      scope: 'Local HTTP, warm static navigation. No browser, CDN, backend or live-site traffic.',
-      model: { visitors, intervalSeconds, currentEtagPercent: 99, releaseChecks: !!version,
-        meanRequestsPerSecond: +(requests / intervalSeconds).toFixed(2) },
-      files: [page, version].filter(Boolean).map(({ path, rawBytes, body, sha256 }) =>
-        ({ path, rawBytes, gzipBytes: body.length, sha256 })),
-      loopback: { completed, requests, errors: 0, http200: requests - unchanged, http304: unchanged,
-        gzipBodyBytes: wire, decodedBodyBytes: decoded, peakInFlight: peak, concurrency,
-        targetRampMs: rampMs, elapsedMs: Math.round(elapsed),
-        requestsPerSecond: Math.round(requests * 1000 / elapsed),
-        requestLatencyMs: profile(latency), visitorStartLagMs: profile(startLag) },
-    }, null, 2));
+      stopped ||
+      elapsed > 25_000 ||
+      completed !== visitors ||
+      latency.length !== requests ||
+      unchanged !== visitors * 0.99 ||
+      wire !== expectedBytes ||
+      peak > concurrency
+    )
+      throw new Error('Run did not meet the time, request, concurrency or transfer checks.');
+    console.log(
+      JSON.stringify(
+        {
+          scope:
+            'Local HTTP, warm static navigation. No browser, CDN, backend or live-site traffic.',
+          model: {
+            visitors,
+            intervalSeconds,
+            currentEtagPercent: 99,
+            releaseChecks: !!version,
+            meanRequestsPerSecond: +(requests / intervalSeconds).toFixed(2),
+          },
+          files: [page, version].filter(Boolean).map(({ path, rawBytes, body, sha256 }) => ({
+            path,
+            rawBytes,
+            gzipBytes: body.length,
+            sha256,
+          })),
+          loopback: {
+            completed,
+            requests,
+            errors: 0,
+            http200: requests - unchanged,
+            http304: unchanged,
+            gzipBodyBytes: wire,
+            decodedBodyBytes: decoded,
+            peakInFlight: peak,
+            concurrency,
+            targetRampMs: rampMs,
+            elapsedMs: Math.round(elapsed),
+            requestsPerSecond: Math.round((requests * 1000) / elapsed),
+            requestLatencyMs: profile(latency),
+            visitorStartLagMs: profile(startLag),
+          },
+        },
+        null,
+        2,
+      ),
+    );
   } finally {
     stopped = true;
     clearTimeout(deadline);

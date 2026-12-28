@@ -46,10 +46,70 @@ function enforceSize(source: TextResult, maxBytes: number) {
 }
 const memory = new Map<string, TextResult>();
 const pending = new Map<string, Promise<TextResult>>();
-/** Upstream reads that may be in progress at once, for all callers together. */
-export const MAX_PENDING_READS = 32;
-/** How many of them are in progress now. */
+// Keep the original budget of 32 full-size documents. A WMO point index is
+// limited to 250 KB, versus up to 4 MB for a general read. Charge at least
+// half a slot even for a small index to bound connection and parser overhead.
+// 48 active indices reserve eight full slots for registries, bulletins and
+// other feeds. At most 12 MB of point response bodies can be in flight.
+export const FULL_READ_SLOTS = 32;
+const MAX_POINT_READS = 48;
+// A slow registry can release two waves of distinct lookups before the first
+// point result arrives. Wait for at most two 300 ms waves plus scheduling time.
+// These entries contain callbacks only and cannot start network reads early.
+const MAX_POINT_WAIT_MS = 700;
+const MAX_QUEUED_POINTS = 2 * MAX_POINT_READS;
+let regularReads = 0;
+let pointReads = 0;
+type WaitingPoint = { readers: number; admit(): void; cancel(): void };
+const waiting = new Map<string, WaitingPoint>();
+/** Count queued URLs too when applying the existing per-network busy thresholds. */
 export const pendingReads = () => pending.size;
+export const activeReads = () => regularReads + pointReads;
+export const queuedReads = () => waiting.size;
+
+function room(point: boolean) {
+  const available = 2 * (FULL_READ_SLOTS - regularReads) - pointReads;
+  return point ? available >= 1 && pointReads < MAX_POINT_READS : available >= 2;
+}
+
+const busy = () => new Error('Warning service busy; retry shortly or check the official source');
+
+// A cold WMO registry can release many distinct point queries together. Reserve
+// the slot before waking the original request, which owns its timer and I/O.
+// An abandoned or expired queue entry never starts a provider request.
+async function waitForPoint(target: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const until = Date.now() + MAX_POINT_WAIT_MS;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const entry: WaitingPoint = {
+        readers: 0,
+        admit() {
+          if (Date.now() >= until) return entry.cancel();
+          waiting.delete(target);
+          pointReads++;
+          resolve();
+        },
+        cancel() {
+          if (waiting.get(target) !== entry) return;
+          waiting.delete(target);
+          reject(busy());
+        },
+      };
+      waiting.set(target, entry);
+      timer = setTimeout(entry.cancel, MAX_POINT_WAIT_MS);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function releaseRead(point: boolean) {
+  if (point) pointReads--;
+  else regularReads--;
+  while (waiting.size && room(true)) waiting.values().next().value!.admit();
+}
+
 /** Settles once every upstream read in progress now has settled; it never rejects. */
 export const readsSettled = (): Promise<void> =>
   Promise.allSettled([...pending.values()]).then(() => {});
@@ -116,6 +176,7 @@ function forgetExpired() {
 }
 export function clearWarningCache() {
   memory.clear();
+  for (const entry of waiting.values()) entry.cancel();
   pending.clear();
 }
 
@@ -439,8 +500,29 @@ async function retrieve(
   return result;
 }
 
-export async function requestText(target: string, options: TextOptions = {}): Promise<TextResult> {
-  allowed(target);
+/** Each invocation keeps only the upstream work it actually starts alive.
+ * Other callers can share those reads without extending the lifetime of their
+ * own Workers or retaining responses for other locations. */
+export function invocationReader() {
+  const owned = new Set<Promise<TextResult>>();
+  return {
+    read: (target: string, options?: TextOptions) => readText(target, options, owned),
+    drain: async () => {
+      await Promise.allSettled(owned);
+    },
+  };
+}
+
+export function requestText(target: string, options?: TextOptions): Promise<TextResult> {
+  return readText(target, options);
+}
+
+async function readText(
+  target: string,
+  options: TextOptions = {},
+  owned?: Set<Promise<TextResult>>,
+): Promise<TextResult> {
+  const url = allowed(target);
   options.signal?.throwIfAborted();
   if (
     (options.maxBytes !== undefined &&
@@ -466,17 +548,36 @@ export async function requestText(target: string, options: TextOptions = {}): Pr
     return kept;
   }
   if (!task) {
-    if (pending.size >= MAX_PENDING_READS)
-      throw new Error('Warning service busy; retry shortly or check the official source');
-    task = retrieve(target, maxBytes, ttlMs, options.validate);
-    pending.set(target, task);
-    task
+    const point =
+      maxBytes <= 250_000 &&
+      !!options.validate &&
+      url.hostname === 'severeweather.wmo.int' &&
+      url.pathname.startsWith('/f/ows/point-');
+    const immediate = room(point);
+    if (!immediate && (!point || waiting.size >= MAX_QUEUED_POINTS)) throw busy();
+    const started = (async () => {
+      if (!immediate) await waitForPoint(target);
+      else if (point) pointReads++;
+      else regularReads++;
+      try {
+        return await retrieve(target, maxBytes, ttlMs, options.validate);
+      } finally {
+        releaseRead(point);
+      }
+    })();
+    task = started;
+    pending.set(target, started);
+    owned?.add(started);
+    started
       .finally(() => {
-        if (pending.get(target) === task) pending.delete(target);
+        owned?.delete(started);
+        if (pending.get(target) === started) pending.delete(target);
       })
       .catch(() => {});
   }
   // A caller can stop waiting without cancelling a public response shared with others.
+  const queued = waiting.get(target);
+  if (queued) queued.readers++;
   const signal = options.signal;
   let removeAbort = () => {};
   const aborted = new Promise<never>((_, reject) => {
@@ -491,6 +592,10 @@ export async function requestText(target: string, options: TextOptions = {}): Pr
     result = await Promise.race([task, aborted]);
   } finally {
     removeAbort();
+    if (queued && --queued.readers === 0 && waiting.get(target) === queued) {
+      pending.delete(target);
+      queued.cancel();
+    }
   }
   options.signal?.throwIfAborted();
   enforceSize(result, maxBytes);

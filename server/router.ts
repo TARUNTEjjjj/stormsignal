@@ -1,9 +1,9 @@
 import type { Place } from '../src/types.ts';
 import { fetchIndiaAlerts, indiaRegion } from './india.ts';
-import { fetchGlobalAlerts } from './global.ts';
-import { fetchLocalAlerts } from './local-alerts.ts';
+import { createGlobalAlertAdapter } from './global.ts';
+import { localSources } from './local-alerts.ts';
 import { supportsKolkata } from './kolkata.ts';
-import { MAX_PENDING_READS, pendingReads } from './http.ts';
+import { FULL_READ_SLOTS, pendingReads, requestText, invocationReader } from './http.ts';
 
 /**
  * Upstream reads are capped for everyone (http.ts). While the gateway is busy, one client may have
@@ -16,12 +16,12 @@ const CLIENT_LOOKUPS = 4;
 /** The same for a wider network, so that changing address within one IPv6 /48 adds no allowance. */
 const NETWORK_LOOKUPS = 8;
 /**
- * Busy: half of the read capacity is in use, or this many lookups are running. A burst is admitted
+ * Count pending reads, including queued point lookups, and running lookups. A burst is admitted
  * before any of its reads start and each lookup can read several documents at once, so running
  * lookups count as well as reads; one client alone therefore never holds more lookups than this.
  */
-const BUSY_READS = MAX_PENDING_READS / 2;
-const BUSY_LOOKUPS = MAX_PENDING_READS / 4;
+const BUSY_READS = FULL_READ_SLOTS / 2;
+const BUSY_LOOKUPS = FULL_READ_SLOTS / 4;
 /** Requests per running lookup of each client, and distinct running lookups per network and overall. */
 const running = new Map<string, Map<string, number>>();
 const networks = new Map<string, number>();
@@ -118,7 +118,20 @@ const headers = {
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
 };
-export async function handleAlerts(request: Request): Promise<Response> {
+/** Worker clients may leave early. Keep the handler and any reads that
+ * started in this invocation alive for their deadlines. An unrelated slow
+ * lookup must not keep every other invocation open. */
+export function handleAlerts(
+  request: Request,
+  ctx?: { waitUntil(promise: Promise<unknown>): void },
+): Promise<Response> {
+  if (!ctx) return respond(request, requestText);
+  const { read, drain } = invocationReader();
+  const response = respond(request, read);
+  ctx.waitUntil(response.then(drain, drain));
+  return response;
+}
+async function respond(request: Request, read: typeof requestText): Promise<Response> {
   if (request.method !== 'GET')
     return new Response(JSON.stringify({ error: true, reason: 'Use GET for warning checks.' }), {
       status: 405,
@@ -167,10 +180,10 @@ export async function handleAlerts(request: Request): Promise<Response> {
   try {
     const result =
       ['PH', 'ID'].includes(place.countryCode) || supportsKolkata(place)
-        ? await fetchLocalAlerts(place, controller.signal)
+        ? await localSources(read)(place, controller.signal)
         : place.countryCode === 'IN'
-          ? await fetchIndiaAlerts(place, { signal: controller.signal })
-          : await fetchGlobalAlerts(place, controller.signal);
+          ? await fetchIndiaAlerts(place, { signal: controller.signal, request: read })
+          : await createGlobalAlertAdapter(read)(place, controller.signal);
     const {
       revokedCapKeys: _internal,
       upcomingDocuments: _upcoming,

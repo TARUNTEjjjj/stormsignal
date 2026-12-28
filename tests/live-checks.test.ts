@@ -1,10 +1,10 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { restrictedMode, startDashboardClock } from '../src/connectivity';
+import { firstWarningPollMs, restrictedMode, startDashboardClock } from '../src/connectivity';
 
 const MINUTE = 60_000;
 
-function page(t: TestContext, polling = true) {
+function page(t: TestContext, polling = true, sample = 0.5) {
   const window = new EventTarget();
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   const navigator = { onLine: true };
@@ -18,7 +18,7 @@ function page(t: TestContext, polling = true) {
     });
   }
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1_800_000_000_000 });
-  t.mock.method(Math, 'random', () => 0.5);
+  t.mock.method(Math, 'random', () => sample);
   const polls: string[] = [];
   const connection: boolean[] = [];
   const times: number[] = [];
@@ -50,10 +50,38 @@ function page(t: TestContext, polling = true) {
   };
 }
 
+test('25,000 evenly sampled dashboards spread follow-ups across seconds 25 to 60', () => {
+  const bins = Array<number>(35).fill(0);
+  for (let i = 0; i < 25_000; i++) {
+    const delay = firstWarningPollMs(i / 25_000);
+    assert.ok(Number.isInteger(delay) && delay >= 25_000 && delay < MINUTE);
+    bins[Math.floor(delay / 1000) - 25]++;
+  }
+  assert.equal(Math.min(...bins), 714);
+  assert.equal(Math.max(...bins), 715);
+});
+
+for (const [sample, first] of [
+  [0, 25_000],
+  [1 - Number.EPSILON, 59_999],
+]) {
+  test(`first automatic warning poll at ${first} ms keeps the same phase every minute`, (t) => {
+    const app = page(t, true, sample);
+    app.advance(first - 1);
+    assert.deepEqual(app.polls, []);
+    app.advance(1);
+    assert.deepEqual(app.polls, ['warnings']);
+    app.advance(MINUTE - 1);
+    assert.deepEqual(app.polls, ['warnings']);
+    app.advance(1);
+    assert.deepEqual(app.polls, ['warnings', 'warnings']);
+  });
+}
+
 test('a staggered first check leads to one poll per minute, including the 15-minute boundary', (t) => {
   const app = page(t);
   assert.deepEqual(app.times, [Date.now()]);
-  app.advance(57_499);
+  app.advance(42_499);
   assert.equal(app.polls.length, 0);
   app.advance(1);
   assert.deepEqual(app.polls, ['warnings']);
@@ -77,14 +105,14 @@ test('brief focus changes, hidden time and a paired restore/visibility event avo
   app.show(true);
   assert.deepEqual(app.polls, []);
   app.show(false);
-  app.advance(57_500);
+  app.advance(42_500);
   app.advance(10 * MINUTE);
   assert.deepEqual(app.polls, []);
   app.show(true);
   app.restore();
   assert.deepEqual(app.polls, ['all']);
   assert.equal(app.times.at(-1), Date.now());
-  app.advance(57_499);
+  app.advance(42_499);
   assert.deepEqual(app.polls, ['all']);
   app.advance(1);
   assert.deepEqual(app.polls, ['all', 'warnings']);

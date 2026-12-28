@@ -4,15 +4,31 @@
  */
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { LIVE_TTL_MS, clearWarningCache, pendingReads } from '../server/http.ts';
+import {
+  LIVE_TTL_MS,
+  activeReads,
+  clearWarningCache,
+  pendingReads,
+  queuedReads,
+} from '../server/http.ts';
 import pages from '../server/pages.ts';
+import { firstWarningPollMs } from '../src/connectivity.ts';
 import type { AlertResult } from '../src/types.ts';
 import { imdFeed } from '../tests/worker-cpu/imd-fixtures.ts';
 
 const {
-  values: { smoke },
-} = parseArgs({ options: { smoke: { type: 'boolean' } } });
-const providerDelayMs = 100;
+  values: { smoke, slow, seed },
+} = parseArgs({
+  options: {
+    smoke: { type: 'boolean' },
+    slow: { type: 'boolean' },
+    seed: { type: 'string', default: '31' },
+  },
+});
+if (smoke && slow) throw new Error('Use --slow alone for a full follow-up window');
+if (!/^\d+$/.test(seed) || Number(seed) > 0xffffffff)
+  throw new Error('Seed must be an unsigned 32-bit integer');
+const providerDelayMs = slow ? 300 : 100;
 const limits = { p95Ms: 500, p99Ms: 1_000, errors: 0 };
 const now = Date.now();
 const imd = imdFeed({ entries: 1_000, now });
@@ -69,8 +85,17 @@ const cities = {
   kolkata: 'lat=22.5626&lon=88.363&country=IN&admin=West%20Bengal&name=Kolkata',
 };
 
-async function run(requests: number, durationMs: number) {
-  const burst = durationMs === 0;
+type Scenario = 'cold city burst' | 'staggered polls' | 'synchronized follow-ups';
+
+async function run(scenario: Scenario, requests: number) {
+  const burst = scenario === 'cold city burst';
+  const followUps = scenario === 'synchronized follow-ups';
+  const first = firstWarningPollMs(0);
+  const windowMs = followUps ? firstWarningPollMs(1) - first : 60_000;
+  // Smoke runs shorten each window in proportion to the cohort size. Keep the same
+  // density. The full test never compresses the time between arrivals.
+  const scale = smoke ? requests / 25_000 : 1;
+  const durationMs = burst ? 0 : windowMs * scale;
   const reads: Record<string, number> = {};
   const statuses: Record<string, number> = {};
   const latency: number[] = [];
@@ -78,6 +103,7 @@ async function run(requests: number, durationMs: number) {
   let peakInFlight = 0,
     inFlight = 0,
     peakReads = 0,
+    peakQueued = 0,
     errors = 0;
   let firstError: string | undefined;
   clearWarningCache();
@@ -86,8 +112,9 @@ async function run(requests: number, durationMs: number) {
     const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
     const [source, body] = fixture(path);
     reads[source] = (reads[source] ?? 0) + 1;
-    peakReads = Math.max(peakReads, pendingReads());
+    peakReads = Math.max(peakReads, activeReads());
     await sleep(providerDelayMs, undefined, { signal: init?.signal ?? undefined });
+    peakQueued = Math.max(peakQueued, queuedReads());
     return new Response(body);
   };
 
@@ -133,11 +160,20 @@ async function run(requests: number, durationMs: number) {
       await Promise.all(kept);
     }
   }
+  // Randomize independent client timers reproducibly. Retain viewer identity
+  // after sorting so repeated cities and unique points can arrive in clusters.
+  let state = Number(seed);
+  const arrivals = Array.from({ length: requests }, (_, i) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return { i, sample: followUps ? state / 0x100000000 : i / requests };
+  });
+  if (followUps) arrivals.sort((a, b) => a.sample - b.sample);
   const started = performance.now();
   try {
     // Absolute arrival times prevent a slow handler from quietly reducing the offered load.
-    for (let i = 0; i < requests; i++) {
-      const scheduled = started + (i * durationMs) / requests;
+    for (const { i, sample } of arrivals) {
+      const scheduled =
+        started + (followUps ? (firstWarningPollMs(sample) - first) * scale : sample * durationMs);
       while (performance.now() < scheduled) await sleep(Math.max(1, scheduled - performance.now()));
       const task = poll(i, scheduled).finally(() => tasks.delete(task));
       tasks.add(task);
@@ -162,15 +198,21 @@ async function run(requests: number, durationMs: number) {
     p95Ms <= limits.p95Ms &&
     p99Ms <= limits.p99Ms &&
     pendingReads() === 0 &&
+    activeReads() === 0 &&
+    queuedReads() === 0 &&
     latency.length === requests &&
     cachePassed;
   return {
-    scenario: burst ? 'cold city burst' : 'staggered polls',
+    scenario,
+    ...(followUps
+      ? { seed: Number(seed), firstPollMinMs: first, firstPollMaxExclusiveMs: first + windowMs }
+      : {}),
     requests,
     durationMs,
     elapsedMs: Math.ceil(performance.now() - started),
     peakInFlight,
     peakReads,
+    peakQueued,
     reads,
     expectedLiveReads,
     cachePassed,
@@ -185,10 +227,13 @@ async function run(requests: number, durationMs: number) {
   };
 }
 
-const scenarios = [
-  await run(smoke ? 50 : 500, 0),
-  await run(smoke ? 500 : 25_000, smoke ? 1_200 : 60_000),
-];
+const scenarios = slow
+  ? [await run('synchronized follow-ups', 25_000)]
+  : [
+      await run('cold city burst', smoke ? 50 : 500),
+      await run('staggered polls', smoke ? 500 : 25_000),
+      await run('synchronized follow-ups', smoke ? 500 : 25_000),
+    ];
 console.log(
   JSON.stringify(
     {

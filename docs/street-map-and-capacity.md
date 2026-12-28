@@ -10,9 +10,27 @@ The default public endpoint has no contracted capacity. For sustained traffic, s
 
 ## How to measure the warning API
 
-Run `npm run test:load -- --smoke` for a quick check or `npm run test:load` for the full profile. The production Pages request handler runs in one Node process with simulated feeds and 100 ms latency per upstream read. No requests reach public providers. The first stage starts 500 checks together. The second models 25,000 open dashboards polling once per minute, evenly spaced at about 417 requests per second. Four in five use Berlin or Kolkata and the rest query distinct points. The checks include decoded response content, geometry, age, network read counts, refresh after cache expiry and cleanup. The test fails on any unexpected response, p95 over 500 ms or p99 over one second.
+Run `npm run test:load -- --smoke` for a quick check or `npm run test:load` for the full profile. The production Pages request handler runs in one Node process with simulated feeds and a 100 ms delay per upstream read. No requests reach public providers. The full profile starts each scenario with empty caches.
 
-This is a repeatable local regression test. It does not establish simultaneous browser capacity. Forecast, geocoding, NASA, tile and disaster-feed traffic bypass this handler. Before serving that audience, provision provider agreements and Worker CPU, measure cache hit rates across regions, and use an authorized staging environment with controlled upstreams. Test joins, reconnects, diverse locations, latency and missing feeds. Check dropped requests, throttling, source freshness, bandwidth and GPU memory during a sustained peak. Avoid load-testing public services. Roll back the release if warning freshness or availability degrades.
+| Scenario                | Requests | Arrival window | What it measures                                                                                                |
+| ----------------------- | -------: | -------------- | --------------------------------------------------------------------------------------------------------------- |
+| Cold city burst         |      500 | Simultaneous   | Shared reads for Berlin and Kolkata                                                                             |
+| Staggered polls         |   25,000 | 60 seconds     | Steady traffic at about 417 checks per second and refresh after the feed cache expires                          |
+| Synchronized follow-ups |   25,000 | 35 seconds     | Dashboards opened together with the same first-poll timing function as the browser, about 714 checks per second |
+
+For the two larger scenarios, four in five requests use Berlin or Kolkata. The rest query distinct points. The follow-up scenario samples independently generated timer offsets across the client's random delay from 25 to 60 seconds. It omits the initial 25 seconds of waiting and sends every check to the handler, including checks a browser might satisfy from its own cache. Subsequent automatic checks retain each tab's offset. The smoke test shortens the windows in proportion to its smaller cohorts. Checks cover decoded content, geometry, age, upstream reads and cleanup. Unexpected responses, a p95 over 500 ms or a p99 over one second fail the test.
+
+Run `npm run test:load -- --slow` to repeat the synchronized follow-ups with 300 ms per simulated read. The default seed of 31 clusters 111 distinct point queries into the first 600 ms of the window. Use `npm run test:load -- --slow --seed 457` to exercise another cluster. Check `peakReads` and `peakQueued` alongside latency, response validation and the final count of outstanding requests.
+
+### How the gateway handles bursts
+
+Each instance has 32 read slots. A validated WMO point index with a body limit of 250 KB or less uses half a slot. The gateway admits up to 48 active point reads, leaving space for eight full-sized reads when point traffic reaches its limit. Identical queries share one read. Up to 96 more distinct point queries can wait for at most 700 ms. These queued lookups only start an upstream read once capacity becomes available. If every caller leaves while a query waits, the gateway drops it. When capacity is exhausted, the gateway reports an unavailable source and does not use stale warnings.
+
+### Before a high-traffic release
+
+These checks do not simulate 25,000 simultaneous first visits, real devices, clustered retries or production edge routing. Slower providers and more distinct points can still exhaust the read and queue limits in an instance. Test these conditions on authorized staging infrastructure with controlled upstreams. Measure source freshness, dropped checks, throttling, cache hits across regions, Worker CPU and device graphics memory. Roll back if warning freshness or availability degrades.
+
+The warning gateway does not cover weather, search, air quality, imagery, vector tiles or disaster feeds. A cold Full workspace visit can issue four direct Open-Meteo calls for the forecast, two comparison models and air quality. At 25,000 cold visits that can mean 100,000 calls before any searches. Confirm provider agreements and quotas, implement server-side access where required, configure provisioned map hosting and check the [Worker CPU budget and provider limits](deployment.md). Keep paid credentials out of browser builds. Avoid load-testing public services.
 
 ## How to measure warm visits
 

@@ -97,3 +97,41 @@ test('the Pages entry answers without an execution context', async () => {
     404,
   );
 });
+
+test('an unrelated slow source does not keep another invocation alive', async (t) => {
+  clearWarningCache();
+  let answer = () => {};
+  let started = false;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    if (String(input).endsWith('/json/sources.json')) return new Response(registry);
+    started = true;
+    return new Promise<Response>((resolve) => {
+      answer = () =>
+        resolve(new Response(JSON.stringify({ type: 'FeatureCollection', features: [] })));
+    });
+  });
+  const owner: Promise<unknown>[] = [];
+  const fast: Promise<unknown>[] = [];
+  const slow = pages.fetch(new Request(berlin), env, { waitUntil: (p) => owner.push(p) });
+  try {
+    for (let i = 0; i < 200 && !started; i++) await turns(1);
+    assert.ok(started);
+    const response = await pages.fetch(new Request(berlin, { method: 'POST' }), env, {
+      waitUntil: (p) => fast.push(p),
+    });
+    assert.equal(response.status, 405);
+    assert.equal(fast.length, 1);
+    let drained = false;
+    void fast[0].then(() => {
+      drained = true;
+    });
+    await turns(4);
+    assert.equal(drained, true);
+    assert.equal(pendingReads(), 1);
+  } finally {
+    answer();
+    await slow;
+    await Promise.allSettled([...fast, ...owner]);
+    clearWarningCache();
+  }
+});

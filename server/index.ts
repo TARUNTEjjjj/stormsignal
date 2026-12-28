@@ -1,6 +1,5 @@
 import assets from 'stormsignal:assets';
 import { handleAlerts } from './router.ts';
-import { readsSettled } from './http.ts';
 
 const aliases: Record<string, string> = {
   '/': '/index.html',
@@ -25,10 +24,7 @@ export default {
     if (url.pathname === '/resources')
       return new Response(null, { status: 308, headers: { Location: '/resources/' } });
     if (url.pathname === '/api/alerts') {
-      // As in pages.ts: on Workers a check and its shared reads must outlive their client.
-      const response = handleAlerts(request);
-      ctx?.waitUntil(response.then(readsSettled, readsSettled));
-      return response;
+      return handleAlerts(request, ctx);
     }
     if (!['GET', 'HEAD'].includes(request.method))
       return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });

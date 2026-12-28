@@ -43,9 +43,15 @@ export function startClock(
   return () => clearInterval(timer);
 }
 
-/** The initial load and a reconnect are handled by the resource effects. After that a single
- * cadence drives both checks: a weather revision also loads warnings. Stagger the first poll
- * across five seconds so a large group opening the page together does not stay in lockstep. */
+// Wait through the gateway request's 25-second client timeout before starting the
+// automatic cadence. A valid response still in the 30-second browser cache is reused.
+// The load test uses the same offsets to model dashboards opened at the same time.
+export function firstWarningPollMs(sample: number): number {
+  return 25_000 + Math.floor(sample * 35_000);
+}
+
+/** Initial loads and reconnects are handled by the resource effects. Keep one cadence
+ * after the first staggered tick: a weather revision also loads warnings. */
 export function startDashboardClock(
   polling: boolean,
   tick: (now: number) => void,
@@ -64,13 +70,10 @@ export function startDashboardClock(
     if (!polling) return startClock(tick, poll);
     tick(Date.now());
     let stop: (() => void) | undefined;
-    const first = setTimeout(
-      () => {
-        stop = startClock(tick, poll);
-        poll();
-      },
-      55_000 + Math.floor(Math.random() * 5_000),
-    );
+    const first = setTimeout(() => {
+      stop = startClock(tick, poll);
+      poll();
+    }, firstWarningPollMs(Math.random()));
     return () => {
       clearTimeout(first);
       stop?.();

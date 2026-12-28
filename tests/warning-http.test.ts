@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test, type TestContext } from 'node:test';
-import { clearWarningCache, LIVE_TTL_MS, requestText, sourceDocument } from '../server/http';
+import {
+  activeReads,
+  clearWarningCache,
+  LIVE_TTL_MS,
+  pendingReads,
+  queuedReads,
+  requestText,
+  sourceDocument,
+} from '../server/http';
 
 const SOURCE = 'https://severeweather.wmo.int/f/ows/test.json';
 const START = Date.UTC(2026, 10, 1, 3);
@@ -982,6 +990,117 @@ test('a fresh cached copy is served while upstream reads are at capacity', async
   for (const resolve of release) resolve();
   await Promise.all(busy);
   assert.equal(calls.length, 33);
+});
+
+const pointUrl = (index: number) =>
+  `https://severeweather.wmo.int/f/ows/point-13.${String(index).padStart(6, '0')}-52.520000.json`;
+const pointOptions = {
+  maxBytes: 250_000,
+  validate: (text: string) => {
+    JSON.parse(text);
+  },
+};
+
+function holdReads() {
+  const held = new Map<string, () => void>();
+  mockFetch(
+    (target) =>
+      new Promise<Response>((resolve) => {
+        held.set(target, () => {
+          held.delete(target);
+          resolve(new Response('{}'));
+        });
+      }),
+  );
+  return held;
+}
+
+test('bounded point reads reserve capacity for eight full documents and queue duplicates only once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const held = holdReads();
+  const running = Array.from({ length: 48 }, (_, i) => requestText(pointUrl(i), pointOptions));
+  const waiting = [48, 49, 48].map((i) => requestText(pointUrl(i), pointOptions));
+  const regular = Array.from({ length: 8 }, (_, i) => requestText(SOURCE + '?source=' + i));
+  await flush();
+  assert.equal(activeReads(), 56);
+  assert.equal(held.size, 56);
+  assert.equal(queuedReads(), 2);
+  assert.equal(pendingReads(), 58);
+  await assert.rejects(
+    requestText(pointUrl(50), { maxBytes: 250_001, validate: pointOptions.validate }),
+    /Warning service busy/,
+  );
+  await assert.rejects(requestText(pointUrl(51), { maxBytes: 250_000 }), /Warning service busy/);
+  await assert.rejects(requestText(SOURCE, pointOptions), /Warning service busy/);
+  held.get(pointUrl(0))!();
+  await flush();
+  assert.ok(held.has(pointUrl(48)));
+  assert.ok(!held.has(pointUrl(49)));
+  assert.equal(queuedReads(), 1);
+  held.get(pointUrl(1))!();
+  await flush();
+  assert.ok(held.has(pointUrl(49)));
+  assert.equal(queuedReads(), 0);
+  for (const release of held.values()) release();
+  await Promise.all([...running, ...waiting, ...regular]);
+  assert.equal(calls.length, 58);
+  assert.equal(pendingReads(), 0);
+  assert.equal(activeReads(), 0);
+});
+
+test('excess point queries fail closed at the queue limit and time out without serving stale data', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  mockFetch(async () => new Response('{}'));
+  await requestText(pointUrl(48), pointOptions);
+  now += LIVE_TTL_MS + 1;
+  const held = holdReads();
+  const running = Array.from({ length: 48 }, (_, i) => requestText(pointUrl(i), pointOptions));
+  const waiting = Array.from({ length: 96 }, (_, i) =>
+    assert.rejects(requestText(pointUrl(48 + i), pointOptions), /Warning service busy/),
+  );
+  await flush();
+  assert.equal(queuedReads(), 96);
+  assert.equal(activeReads(), 48);
+  await assert.rejects(requestText(pointUrl(144), pointOptions), /Warning service busy/);
+  await advance(t, 699);
+  assert.equal(queuedReads(), 96);
+  await advance(t, 1);
+  await Promise.all(waiting);
+  assert.equal(queuedReads(), 0);
+  assert.equal(activeReads(), 48);
+  for (const release of held.values()) release();
+  await Promise.all(running);
+  assert.equal(calls.length, 49, 'no expired or excess query reaches the provider');
+  assert.equal(pendingReads(), 0);
+  assert.equal(activeReads(), 0);
+});
+
+test('a queued point is withdrawn only when its final reader leaves', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const held = holdReads();
+  const running = Array.from({ length: 48 }, (_, i) => requestText(pointUrl(i), pointOptions));
+  const controller = new AbortController();
+  const cancelled = [48, 49].map((index) =>
+    assert.rejects(requestText(pointUrl(index), { ...pointOptions, signal: controller.signal }), {
+      name: 'AbortError',
+    }),
+  );
+  const shared = requestText(pointUrl(49), pointOptions);
+  await flush();
+  assert.equal(queuedReads(), 2);
+  controller.abort();
+  await Promise.all(cancelled);
+  assert.equal(queuedReads(), 1);
+  held.get(pointUrl(0))!();
+  await flush();
+  assert.ok(!held.has(pointUrl(48)));
+  assert.ok(held.has(pointUrl(49)));
+  for (const release of held.values()) release();
+  await Promise.all([...running, shared]);
+  assert.equal(calls.length, 49);
+  assert.equal(queuedReads(), 0);
+  assert.equal(pendingReads(), 0);
+  assert.equal(activeReads(), 0);
 });
 
 test('a body read on in its declared encoding still settles by the upstream deadline', async (t) => {

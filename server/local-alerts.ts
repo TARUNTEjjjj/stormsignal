@@ -1,9 +1,10 @@
 import type { AlertResult, AlertSourceCheck, Place, WeatherAlert } from '../src/types.ts';
 import { CAP_MESSAGE_KEY, type CapWeatherAlert } from './cap.ts';
-import { fetchGlobalAlerts } from './global.ts';
+import { requestText } from './http.ts';
+import { createGlobalAlertAdapter } from './global.ts';
 import { fetchIndiaAlerts } from './india.ts';
-import { fetchNationalAlerts } from './national.ts';
-import { fetchKolkataAlerts, supportsKolkata } from './kolkata.ts';
+import { createNationalAlertAdapter } from './national.ts';
+import { createKolkataAlertAdapter, supportsKolkata } from './kolkata.ts';
 import { warningSourceFallback } from '../src/warning-sources.ts';
 
 interface SourceResult extends AlertResult {
@@ -229,11 +230,15 @@ export function createLocalAlertAdapter(
   };
 }
 
-export const fetchLocalAlerts = createLocalAlertAdapter({
-  national: fetchNationalAlerts,
-  global: fetchGlobalAlerts,
-  kolkata: fetchKolkataAlerts,
-  // SACHET stops a quarter second before the source deadline and returns what it verified.
-  india: (place, signal) =>
-    fetchIndiaAlerts(place, { signal, deadlineMs: SOURCE_DEADLINE_MS - 250 }),
-});
+export function localSources(read: typeof requestText) {
+  return createLocalAlertAdapter({
+    national: createNationalAlertAdapter(read),
+    global: createGlobalAlertAdapter(read),
+    kolkata: createKolkataAlertAdapter(read),
+    // SACHET stops a quarter second before the source deadline and returns what it verified.
+    india: (place, signal) =>
+      fetchIndiaAlerts(place, { signal, deadlineMs: SOURCE_DEADLINE_MS - 250, request: read }),
+  });
+}
+
+export const fetchLocalAlerts = localSources(requestText);

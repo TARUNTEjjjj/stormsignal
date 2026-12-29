@@ -98,21 +98,71 @@ function timestamp(value: unknown): number {
   return valueMs;
 }
 
+// In large national feeds we only use an unrelated district's title and issue time.
+// Recognize the observed, flat IMD layout after validating the entire XML document.
+// The sticky pattern must cover every item, with no gaps or trailing text. The
+// ordinary parser still handles every Kolkata bulletin and any unexpected layout.
+const OBSERVED_START =
+  /^(?:<\?xml version="1\.0" encoding="UTF-8"\?>)?\s*<rss version="2\.0">\s*<channel>\s*<title>IMD WARNING ?<\/title>\s*<description>IMD RSS<\/description>\s*<language>en<\/language>\s*/;
+const OBSERVED_END = /<\/channel>\s*<\/rss>\s*$/;
+const OBSERVED_ITEM = new RegExp(
+  [
+    `<item xmlns:dc=(?:'ns:1'|"ns:1")>`,
+    '<title>([^<>&]+)</title>',
+    '<guid>[a-fA-F0-9]{32}</guid>',
+    '<link>[^<>&]*</link>',
+    '<sent>([0-9T:Z+.-]+)</sent>',
+    '<sender>[^<>&]*</sender>',
+    '<pubDate>[^<>&]*</pubDate>',
+    '<SenderName>[^<>&]*</SenderName>',
+    '<Onset>[^<>&]*</Onset>',
+    '<Expires>[^<>&]*</Expires>',
+    String.raw`<description><!\[CDATA\[[^\]]*\]\]></description>`,
+    '<category>NOWCAST</category>',
+    String.raw`</item>\s*`,
+  ].join(String.raw`\s*`),
+  'y',
+);
+function observedItems(raw: string): unknown[] | null {
+  const start = OBSERVED_START.exec(raw)?.[0].length;
+  if (start === undefined) return null;
+  const end = OBSERVED_END.exec(raw)?.index;
+  if (end === undefined) return null;
+  const items: unknown[] = [];
+  OBSERVED_ITEM.lastIndex = start;
+  while (OBSERVED_ITEM.lastIndex < end) {
+    const match = OBSERVED_ITEM.exec(raw);
+    if (!match) return null;
+    if (items.length === MAX_ENTRIES) throw new Error('IMD district feed has too many entries.');
+    const [, title, sent] = match;
+    const district = clean(title);
+    if (!district) return null;
+    items.push(district === 'kolkata' ? row(parser.parse(match[0])).item : { title, sent });
+  }
+  return OBSERVED_ITEM.lastIndex === end ? items : null;
+}
+
+function parsedItems(raw: string): unknown[] {
+  const root = row(parser.parse(raw));
+  const channel = row(row(root.rss).channel);
+  if (clean(text(channel.title, 200)) !== 'imd warning')
+    throw new Error('Unexpected IMD district feed title.');
+  const value = channel.item;
+  return value === undefined ? [] : Array.isArray(value) ? value : [value];
+}
+
 const districtFeed = sourceDocument((raw) => {
   if (new TextEncoder().encode(raw).byteLength > MAX_BYTES)
     throw new Error('IMD district feed exceeds its size limit.');
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(raw))
     throw new Error('IMD district feed entities and document types are not accepted.');
   if (XMLValidator.validate(raw) !== true) throw new Error('IMD district feed XML is malformed.');
-  const root = row(parser.parse(raw));
-  const channel = row(row(root.rss).channel);
-  if (clean(text(channel.title, 200)) !== 'imd warning')
-    throw new Error('Unexpected IMD district feed title.');
-  const value = channel.item;
-  const all = value === undefined ? [] : Array.isArray(value) ? value : [value];
+  const all = observedItems(raw) ?? parsedItems(raw);
   if (all.length > MAX_ENTRIES) throw new Error('IMD district feed has too many entries.');
   const records: Bulletin[] = [];
   const otherTimes: number[] = [];
+  let previousTime: string | undefined,
+    previousSent = 0;
   let invalidOtherTimes = 0,
     unnamed = 0;
   for (const value of all) {
@@ -129,7 +179,14 @@ const districtFeed = sourceDocument((raw) => {
     }
     let sent: number;
     try {
-      sent = timestamp(item.sent);
+      if (typeof item.sent === 'string' && item.sent === previousTime) sent = previousSent;
+      else {
+        sent = timestamp(item.sent);
+        if (typeof item.sent === 'string') {
+          previousTime = item.sent;
+          previousSent = sent;
+        }
+      }
     } catch (error) {
       if (district === 'kolkata') throw error;
       invalidOtherTimes++;

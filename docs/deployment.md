@@ -35,12 +35,12 @@ site's storage until the copies you need have been verified.
 
 `npm run build` produces the deployable `pages-dist/` directory: static files, an advanced-mode `_worker.js` for the warning API, and `_routes.json` restricting Function invocations to `/api/*`. Static requests bypass Functions. The build excludes internal preview bundles and build metadata from the deployment. It also produces `dist/server/index.js`, a self-contained Worker with embedded assets for `npm run preview` and release verification; `npm run dev` includes the warning API middleware. Publishing only static files without the Pages Worker will not provide the India/WMO endpoint. Direct-browser requests still depend on the providers' CORS policies. Open-Meteo's free API is for **non-commercial use** and currently requires fewer than **10,000 calls/day**, **5,000/hour**, and **600/minute**, with limits applied by IP and application. An open-source code license does not remove those service limits. Do not assume this deployment supports an arbitrary number of simultaneous users.
 
-While it is busy (16 distinct upstream reads pending, including queued reads, or eight lookups running), the warning API refuses a client's fifth distinct lookup while four are still running (HTTP 429; eight for all addresses of one IPv6 /48), which limits how much of that capacity one connection can take from other users. The limit applies within one Worker instance. It does not limit request rates or Pages Functions usage, and it cannot stop traffic that comes from many networks; that needs a platform rate limit. A Kolkata check validates and parses IMD's whole national district feed (up to 1,000 entries and 1 MB), the most CPU-intensive step of any warning check. Measured locally, a near-bound feed needed more CPU than the Workers Free allowance; see [Worker CPU budget](#worker-cpu-budget). For a commercial or high-traffic deployment, arrange suitable provider access, review map tile policies, implement an appropriate server cache and rate limits, and measure capacity. Keep paid API credentials server-side; Vite environment variables are included in the browser bundle. This repository contains no paid credentials.
+While it is busy (16 distinct upstream reads pending, including queued reads, or eight lookups running), the warning API refuses a client's fifth distinct lookup while four are still running (HTTP 429; eight for all addresses of one IPv6 /48), which limits how much of that capacity one connection can take from other users. The limit applies within one Worker instance. It does not limit request rates or Pages Functions usage, and it cannot stop traffic that comes from many networks; that needs a platform rate limit. A Kolkata check validates and parses IMD's whole national district feed (up to 1,000 entries and 1 MB), the most CPU-intensive step of any warning check. The observed feed layout fits the Workers Free CPU budget in repeated local measurements. Cold starts and other feed layouts may still exceed it. See [Worker CPU budget](#worker-cpu-budget). For a commercial or high-traffic deployment, arrange suitable provider access, review map tile policies, implement an appropriate server cache and rate limits, and measure capacity. Keep paid API credentials server-side; Vite environment variables are included in the browser bundle. This repository contains no paid credentials.
 
 ## Worker CPU budget
 
-Measured 19 November 2026 in a reproducible local harness, not on the deployed site.
-Raw results: [`docs/evidence/worker-cpu-2026-11-19/results.json`](evidence/worker-cpu-2026-11-19/results.json).
+Local measurements from 19 November and 29 December 2026. The deployment has separate CPU metrics.
+November results from the original parser are in [`docs/evidence/worker-cpu-2026-11-19/results.json`](evidence/worker-cpu-2026-11-19/results.json).
 
 **Cloudflare's published limits.** Workers
 [CPU time](https://developers.cloudflare.com/workers/platform/limits/#cpu-time) is
@@ -92,20 +92,31 @@ rejected; a provider that never sends headers, or stalls mid-body, times out aft
 then reported; HTTP 404 is not retried; malformed XML and a 1,001-entry feed are
 rejected.
 
-**Assessment.** A short feed is well inside every plan. A near-bound feed needs about
-**12–20 ms** of CPU on this machine, which is **above the Workers Free 10 ms
-allowance** and far below the Workers Paid default. Cloudflare's servers and isolate
-state differ from this Mac, so the deployed figure may be higher or lower.
+### December 2026 parser update
 
-**Remedy considered.** Parser options were measured on the 1 MB feed: ignoring
-attributes or skipping HTML entities saves at most 7%, and stopping description
-parsing saves nothing. None of these brings a near-bound check under 10 ms, and two of
-them change what the parser accepts. A larger reduction would mean replacing the
-library parse with a custom XML scanner, a correctness risk for a warning parser that
-is not justified until the plan is known. The remedy is therefore a **hosting-plan
-decision**. Keep this project on Workers Paid, or accept that a Kolkata check can fail
-(error 1102, shown as an unavailable source) on Free when IMD's feed is long. If
-parser work is reduced later, rerun the harness and record the new results here.
+The district reader validates the whole XML document. For the observed flat IMD
+layout, it reads just the names and issue times of unrelated districts. It still
+parses every Kolkata item with the XML library. If the layout changes, the reader
+parses the entire document with that library. The byte, entry and validity checks
+are unchanged.
+
+I reran the harness on an Apple M5 with Node 26.13.0. The table compares the OS
+CPU time charged per request, averaged over 100 repetitions with simulated
+providers and a cleared response cache. Each row includes a full Pages request.
+
+| Feed                  | Before (`a3b02d8`) | Updated parser |
+| --------------------- | -----------------: | -------------: |
+| 20 entries, 13 KB     |             2.2 ms |         1.2 ms |
+| 1,000 entries, 629 KB |            14.9 ms |         5.4 ms |
+| 1,000 entries, 1 MB   |            16.0 ms |         5.9 ms |
+
+These averages leave room under the Free allowance in a warmed local runtime.
+The first 1 MB parse in a new isolate still took 19 ms. With 400 ms of simulated
+upstream delay the median elapsed time after subtracting the measured wait
+was 20 ms. That elapsed time can include scheduling delays. Different layout,
+isolate and network conditions may still lead to an unavailable warning check.
+The harness cannot establish billed CPU time or simultaneous user capacity.
+Check the deployed CPU and error metrics before relying on sustained long feeds.
 
 **Owner follow-up (needs the Cloudflare account).** Record the deployed revision, the
 project's plan and effective CPU limit, and the `/api/alerts` CPU-time and error

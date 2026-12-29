@@ -431,3 +431,49 @@ test('unsupported places, provider failures and cancellation do not return an av
   });
   await assert.rejects(failed(place), /provider down/);
 });
+
+test('the flat national feed and general XML reader agree on all Kolkata and unrelated issue times', async () => {
+  const older = observed('KOLKATA', 1, { sent: now - 120_000 });
+  const latest = observed('  KolKata  ', 2, { description: '<b>Heavy rain</b> <5 mm/hr' });
+  const unrelated = observed('NORTH KOLKATA', 3, { sent: now - 15_000 });
+  const invalid = observed('JALPAIGURI', 4).replace(/<sent>[^<]+/, '<sent>2026-02-31T01:12:13Z');
+  const cases = [
+    older + latest + unrelated + invalid,
+    unrelated + invalid + latest + older + latest,
+    unrelated + invalid,
+    older + observed('KOLKATA', 5, { description: 'No warning.' }),
+  ];
+  for (const entries of cases) {
+    const compact = rss(entries);
+    // A comment makes the document use the general XML parser without changing any field.
+    const standard = compact.replace('<channel>', '<channel><!-- XML reader -->');
+    const expected = await harness(standard).fetch(place);
+    assert.deepEqual(await harness(compact).fetch(place), expected);
+    const indented = compact
+      .replaceAll("xmlns:dc='ns:1'", 'xmlns:dc="ns:1"')
+      .replace(/>(?=<(?:item|title|sent|guid|\/item)\b)/g, '>\n  ');
+    assert.deepEqual(await harness(indented).fetch(place), expected);
+    if (entries.includes(invalid))
+      assert.match(expected.coverage, /unrelated bulletin timestamps were invalid/);
+  }
+});
+
+test('a late departure from the flat layout falls back to checking the entire XML feed', async () => {
+  const prefix = observed('BIRBHUM', 1) + observed('KOLKATA', 2, { sent: now - 120_000 });
+  const newest = observed('KOLKATA', 3, { description: 'Latest issue' });
+  const escaped = newest.replace('KOLKATA', 'KOLKAT&#65;');
+  assert.deepEqual(
+    await harness(rss(prefix + escaped)).fetch(place),
+    await harness(rss(prefix + newest)).fetch(place),
+  );
+  const badTitle = rss(prefix + newest).replace('IMD WARNING', 'IMD' + ' '.repeat(201) + 'WARNING');
+  await assert.rejects(harness(badTitle).fetch(place), /text is missing or invalid/);
+  const malformed = newest.replace('</Expires>', '</Onset>');
+  await assert.rejects(harness(rss(prefix + malformed)).fetch(place), /XML is malformed/);
+  const badTime = newest.replace(/<sent>[^<]+/, '<sent>2026-02-31T01:12:13Z');
+  await assert.rejects(harness(rss(prefix + badTime)).fetch(place), /invalid calendar date/);
+  await assert.rejects(
+    harness(rss(prefix + newest + observed('KOLKATA', 4))).fetch(place),
+    /conflicting latest/,
+  );
+});
